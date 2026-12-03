@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   core:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
       REAL_BROWSER_TESTS: '^(TestMainBotBrowserStartsAndDrivesRunBrowser|TestBrowserStreamPushesFramesAndRunsCommands|TestRunnerStartsPanelBrowserInRunSandbox|TestBrowserAgentOperationsDriveRealChromium)$'
@@ -66,7 +66,7 @@ jobs:
         env:
           LOOPFORGE_GITLEAKS_TOKEN: ${{ github.token }}
   browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
       AGENTFLOW_E2E_TOKEN_FILE: ${{ github.workspace }}/e2e/.auth/api-token
@@ -172,7 +172,7 @@ jobs:
     # The path a new user takes: one-command install, then accounts created in the browser.
     # Pulls the GHCR release pinned in compose.yaml; release.yml smoke-tests each newly published image.
     # A pin bumped ahead of its tag has no image yet, so that commit is checked from source.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
       LOOPFORGE_TEST_URL: http://127.0.0.1:8090

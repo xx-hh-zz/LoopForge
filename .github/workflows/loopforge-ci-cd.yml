@@ -52,6 +52,7 @@ jobs:
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
+          ENVIRONMENT: ${{ github.event.workflow_run.name == 'release' && 'production' || 'staging' }}
         run: |
           set -euo pipefail
 
@@ -60,26 +61,37 @@ jobs:
           : "${LOOPFORGE_PROJECT_ID:?missing LOOPFORGE_PROJECT_ID}"
           : "${LOOPFORGE_WORKFLOW_ID:?missing LOOPFORGE_WORKFLOW_ID}"
 
-          input_json="$(jq -cn \
-            --arg failure_type "$FAILURE_TYPE" \
-            --arg repository "$REPOSITORY" \
-            --arg workflow "$WORKFLOW_NAME" \
-            --arg branch "$BRANCH" \
-            --arg commit "$COMMIT" \
-            --arg conclusion "$CONCLUSION" \
-            --arg run_id "$RUN_ID" \
-            --arg run_url "$RUN_URL" \
-            '{
-              failure_type: $failure_type,
-              repository: $repository,
-              workflow: $workflow,
-              branch: $branch,
-              commit: $commit,
-              conclusion: $conclusion,
-              run_id: $run_id,
-              run_url: $run_url
-            }'
-          )"
+          if [[ "$FAILURE_TYPE" == "cd" ]]; then
+            input_json="$(jq -cn \
+              --arg failure_type "$FAILURE_TYPE" \
+              --arg repository "$REPOSITORY" \
+              --arg branch "$BRANCH" \
+              --arg commit "$COMMIT" \
+              --arg deploy_workflow "$WORKFLOW_NAME" \
+              --arg deploy_conclusion "$CONCLUSION" \
+              --arg deploy_run_id "$RUN_ID" \
+              --arg deploy_run_url "$RUN_URL" \
+              --arg environment "$ENVIRONMENT" \
+              '{failure_type:$failure_type, repository:$repository, branch:$branch,
+                commit:$commit, deploy_workflow:$deploy_workflow,
+                deploy_conclusion:$deploy_conclusion, deploy_run_id:$deploy_run_id,
+                deploy_run_url:$deploy_run_url, environment:$environment}'
+            )"
+          else
+            input_json="$(jq -cn \
+              --arg failure_type "$FAILURE_TYPE" \
+              --arg repository "$REPOSITORY" \
+              --arg workflow "$WORKFLOW_NAME" \
+              --arg branch "$BRANCH" \
+              --arg commit "$COMMIT" \
+              --arg conclusion "$CONCLUSION" \
+              --arg run_id "$RUN_ID" \
+              --arg run_url "$RUN_URL" \
+              '{failure_type:$failure_type, repository:$repository, workflow:$workflow,
+                branch:$branch, commit:$commit, conclusion:$conclusion,
+                run_id:$run_id, run_url:$run_url}'
+            )"
+          fi
 
           payload="$(jq -cn \
             --arg workflowId "$LOOPFORGE_WORKFLOW_ID" \

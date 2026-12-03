@@ -32,6 +32,10 @@ jobs:
       - run: bash scripts/test-observability.sh
       - run: bash scripts/smoke-install.sh
       - run: bash scripts/smoke-npm.sh
+      # Temporary end-to-end test for the LoopForge CI failure reporter.
+      # Remove this step after the SOP run has been verified.
+      - name: Temporary LoopForge SOP test failure
+        run: exit 1
 
   tcmcp:
     runs-on: ubuntu-latest

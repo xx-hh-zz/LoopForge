@@ -130,9 +130,8 @@ func TestDockerSandboxUsesRelayNetworkOnlyWhenRequested(t *testing.T) {
 			if strings.Count(args, "\n--network\n") != 1 || !strings.Contains(args, "\n--network\n"+tc.wantNetwork+"\n") {
 				t.Fatalf("docker create used the wrong network: %s", args)
 			}
-			usesGateway := strings.Contains(args, "\n--add-host\nhost.docker.internal:host-gateway\n")
-			if usesGateway != (tc.conversation || tc.runnerLoginRelay) {
-				t.Fatalf("docker create host gateway = %v for %s", usesGateway, tc.name)
+			if !strings.Contains(args, "\n--add-host\nhost.docker.internal:host-gateway\n") {
+				t.Fatalf("docker create did not configure host gateway for %s: %s", tc.name, args)
 			}
 		})
 	}

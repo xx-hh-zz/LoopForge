@@ -58,6 +58,11 @@ COPY --from=build /out/ /app/bin/
 COPY LICENSE THIRD_PARTY_NOTICES.md /app/
 COPY third_party/go/ /app/third_party/go/
 ENV PATH="/app/bin:${PATH}"
+# The image bundles all target-platform runner helpers.  Configure the
+# control-plane binary endpoints to serve those files instead of falling back
+# to a source checkout (which is not present in the runtime image).
+ENV AGENTFLOW_RUNNER_BINARY="/app/bin/agentflow-runner-{os}-{arch}" \
+    AGENTFLOW_GATE_MCP_BINARY="/app/bin/agentflow-gate-mcp-{os}-{arch}"
 # An explicit LOOPFORGE_COMMIT wins. Otherwise read HEAD from the build context
 # so `docker build` stamps the same corner label as the release workflow.
 ARG LOOPFORGE_COMMIT=

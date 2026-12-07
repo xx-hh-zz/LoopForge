@@ -244,6 +244,12 @@ func (s *dockerSandbox) syncConversationFiles(ctx context.Context) error {
 			}
 		}
 		if output, err := exec.CommandContext(ctx, "docker", "cp", source, s.name+":"+destination).CombinedOutput(); err != nil {
+			// The Kimi config is generated lazily and may disappear between the
+			// host stat above and docker cp during a retry. It is optional here;
+			// do not turn that race into a failed conversation.
+			if name == "home/.kimi-code/config.toml" && strings.Contains(strings.ToLower(string(output)), "no such file") {
+				continue
+			}
 			return fmt.Errorf("同步对话文件 %s: %w: %s", name, err, strings.TrimSpace(string(output)))
 		}
 	}
@@ -809,6 +815,11 @@ func (s *dockerSandbox) start(ctx context.Context, recreate bool) error {
 		}
 	}
 	network := strings.TrimSpace(os.Getenv("AGENTFLOW_DOCKER_NETWORK"))
+	// SOP workspaces use the per-session gateway for Git credentials and
+	// other host-side agent tools too. The worker is a sibling container, so
+	// host.docker.internal must resolve for every Docker sandbox, not only
+	// conversation workspaces and Codex login-relay tasks.
+	args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	if s.requirements.ConversationRoot != "" || s.requirements.RunnerLoginRelay {
 		_, relayNetwork, err := conversationDockerAccess(ctx)
 		if err != nil {
@@ -817,7 +828,6 @@ func (s *dockerSandbox) start(ctx context.Context, recreate bool) error {
 		if relayNetwork != "" {
 			network = relayNetwork
 		}
-		args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	}
 	if network != "" {
 		args = append(args, "--network", network)

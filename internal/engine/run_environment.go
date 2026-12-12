@@ -15,7 +15,7 @@ import (
 )
 
 // runEnvironment owns the single sandbox/workspace assigned to a workflow run.
-// SOP nodes and group tasks hold nodeMu only while preparing the shared
+// LOOP nodes and group tasks hold nodeMu only while preparing the shared
 // environment (checkout, preparation scripts, inputs); parallel branches then
 // execute concurrently and are counted in activeExecutions.
 type runEnvironment struct {
@@ -56,8 +56,7 @@ func (r *runEnvironment) endReportedOutputs(nodeID string) {
 	delete(r.reported, nodeID)
 }
 
-// prepareRepositoriesOnce keeps repository checkout and Agent-configuration
-// index isolation at the run-environment lifecycle rather than the node
+// prepareRepositoriesOnce keeps repository checkout at the run-environment
 // lifecycle. nodeMu serializes callers, and a reconstructed environment starts
 // with repositoriesPrepared=false so process restarts and lease takeovers
 // still revalidate the persisted workspace once before executing a node.
@@ -74,6 +73,12 @@ func (r *runEnvironment) prepareRepositoriesOnce(prepare func() error) error {
 
 func (r *runEnvironment) ID() string        { return r.sandbox.ID() }
 func (r *runEnvironment) Workspace() string { return r.sandbox.Workspace() }
+func (r *runEnvironment) Unwrap() runtime.Sandbox {
+	if r == nil {
+		return nil
+	}
+	return r.sandbox
+}
 func (r *runEnvironment) Driver() string {
 	if value, ok := r.sandbox.(interface{ Driver() string }); ok {
 		return value.Driver()
@@ -105,23 +110,13 @@ func (r *runEnvironment) Detach() error {
 	return nil
 }
 
-func resolveSandboxResources(st *repo.Store, profile domain.SandboxProfile) (runtime.SandboxResources, error) {
-	var resources runtime.SandboxResources
-	if strings.TrimSpace(profile.DockerfileID) != "" {
-		dockerfile, ok := st.Dockerfile(profile.DockerfileID)
-		if !ok {
-			return resources, fmt.Errorf("dockerfile %q not found", profile.DockerfileID)
-		}
-		resources.Dockerfile = dockerfile
-	} else if strings.EqualFold(strings.TrimSpace(profile.Driver), "docker") {
-		return resources, fmt.Errorf("docker sandbox %q requires a dockerfileId", profile.ID)
+// resolveSandbox is the runner spec a stored profile runs as. A docker
+// sandbox cannot run without its Dockerfile.
+func resolveSandbox(profile domain.SandboxProfile) (*domain.RunnerSandboxSpec, error) {
+	if strings.TrimSpace(profile.Driver) == domain.SandboxDriverDocker && (profile.Dockerfile == nil || strings.TrimSpace(profile.Dockerfile.Content) == "") {
+		return nil, fmt.Errorf("docker sandbox %q has no Dockerfile", profile.ID)
 	}
-	if strings.TrimSpace(profile.EnvironmentID) != "" {
-		if environment, ok := st.Environment(profile.EnvironmentID); ok {
-			resources.Environment = environment
-		}
-	}
-	return resources, nil
+	return domain.RunnerSandbox(profile), nil
 }
 
 func resolvedSandboxSnapshot(profile domain.SandboxProfile, resources runtime.SandboxResources) *domain.RunnerSandboxSpec {
@@ -129,10 +124,6 @@ func resolvedSandboxSnapshot(profile domain.SandboxProfile, resources runtime.Sa
 	if strings.TrimSpace(resources.Dockerfile.ID) != "" {
 		dockerfile := resources.Dockerfile
 		snapshot.Dockerfile = &dockerfile
-	}
-	if strings.TrimSpace(resources.Environment.ID) != "" {
-		environment := resources.Environment
-		snapshot.Environment = &environment
 	}
 	return snapshot
 }
@@ -144,9 +135,6 @@ func sandboxResourcesFromSnapshot(snapshot *domain.RunnerSandboxSpec) runtime.Sa
 	}
 	if snapshot.Dockerfile != nil {
 		resources.Dockerfile = *snapshot.Dockerfile
-	}
-	if snapshot.Environment != nil {
-		resources.Environment = *snapshot.Environment
 	}
 	return resources
 }
@@ -168,13 +156,22 @@ func (e *Engine) acquireRunEnvironment(ctx context.Context, run domain.Run, prof
 			return nil, false, err
 		}
 	}
-	current, ok := e.repo.RunState(run.ID)
+	current, ok := e.repo.RunProgress(run.ID)
 	if !ok || current.Generation != run.Generation || !e.ownsRun(current) {
 		return nil, false, repo.ErrRunLeaseLost
 	}
 	if err := e.adoptForeignWorkspace(current); err != nil {
 		return nil, false, err
 	}
+	// Recording a run event takes stateMu, which idle reclamation holds while
+	// it takes runEnvMu; write it after runEnvMu is released.
+	var reclaimed string
+	defer func() {
+		if reclaimed != "" {
+			e.AppendRunEvent(run.ID, "sandbox.orphans_reclaimed", reclaimed)
+			e.observe(run.ID, "", domain.TelemetryEvent{Category: "sandbox", Name: "sandbox.orphans_reclaimed", Phase: "finish", Level: "warn", Message: reclaimed})
+		}
+	}()
 	e.runEnvMu.Lock()
 	defer e.runEnvMu.Unlock()
 	// Credentials are resolved from the responsible user on every entry. The
@@ -188,12 +185,13 @@ func (e *Engine) acquireRunEnvironment(ctx context.Context, run domain.Run, prof
 	}
 	resources := sandboxResourcesFromSnapshot(run.WorkflowSnapshot.SandboxSnapshot)
 	if run.WorkflowSnapshot.SandboxSnapshot == nil {
-		var err error
-		resources, err = resolveSandboxResources(e.repo, profile)
+		spec, err := resolveSandbox(profile)
 		if err != nil {
 			return nil, false, err
 		}
+		profile, resources = spec.Profile, sandboxResourcesFromSnapshot(spec)
 	}
+	ctx = runtime.WithPrivilegedSandboxSetting(ctx, e.repo.PlatformRunnerPrivilegedSandbox)
 	sandbox, err := e.sandboxes.AcquireRunIn(ctx, run.ID, workspaceRunID(current), profile, requirements, credentials, resources)
 	if err != nil {
 		return nil, false, err
@@ -204,11 +202,19 @@ func (e *Engine) acquireRunEnvironment(ctx context.Context, run domain.Run, prof
 	}
 	e.runEnvs[run.ID] = env
 	first, err := e.repo.BindRunWorkspace(run.ID, e.instanceID, run.Generation, e.workspaceHost, e.sandboxes.Root())
+	if errors.Is(err, repo.ErrRunWorkspaceBound) && sharesWorkspace(current) {
+		// The owner may have restored its checkout on this worker. A child
+		// or borrowed LOOP follows the binding checked during startup.
+		err = e.repo.RebindRunWorkspace(run.ID, e.instanceID, run.Generation, e.workspaceHost, e.sandboxes.Root())
+	}
 	if err == nil && !current.WorkspaceCleanedAt.IsZero() {
 		// Legacy runs without an archive are rebuilt by normal execution, not
 		// restored by the preflight. Once a real sandbox exists, clear the old
 		// cleanup marker so follow-up writes and checkpoint capture can use it.
 		err = e.repo.ResetRunWorkspaceCleanup(run.ID)
+	}
+	if err == nil {
+		reclaimed, err = reclaimOrphanedWorkload(ctx, sandbox)
 	}
 	if err != nil {
 		delete(e.runEnvs, run.ID)
@@ -218,22 +224,72 @@ func (e *Engine) acquireRunEnvironment(ctx context.Context, run domain.Run, prof
 	return env, first, nil
 }
 
+// reclaimOrphanedWorkload makes sure no agent of an earlier owner of this
+// sandbox (a worker that crashed, drained or lost its lease) still writes the
+// workspace or uses the same CLI session before this owner continues. It
+// returns the run event to record once runEnvMu is released.
+func reclaimOrphanedWorkload(ctx context.Context, sandbox runtime.Sandbox) (string, error) {
+	leftovers, err := runtime.ReclaimOrphanedWorkload(ctx, sandbox)
+	switch {
+	case err != nil:
+		return "", err
+	case leftovers > 0:
+		return fmt.Sprintf("沙箱内仍有 %d 个上一执行实例遗留的进程，已停止沙箱容器后再继续，避免旧 Agent 并发写工作区", leftovers), nil
+	case leftovers < 0:
+		return "无法确认沙箱内是否有上一执行实例遗留的进程，已停止沙箱容器后再继续", nil
+	}
+	return "", nil
+}
+
 func (e *Engine) resolveRunCredentials(run domain.Run) runtime.RunCredentials {
 	userID := run.ExecutionContext.ResponsibleUserID
 	credentials := runtime.RunCredentials{
 		CodeBuddy: resolveCodeBuddyCredential(e.repo, userID),
-		GitToken:  resolveGitToken(e.repo, userID),
 	}
-	credentials.GitSSHKeys = e.repo.GitSSHKeysForRemotes(userID, sshRepositoryURLs(run.RepositoryContexts()))
-	identity := resolveGitIdentity(e.repo, userID)
-	credentials.GitUserName = identity.name
-	credentials.GitUserEmail = identity.email
 	if user, ok := e.repo.User(userID); ok {
-		credentials.Codex = runtime.ProviderCredential{APIKey: user.CodexAPIKey, BaseURL: user.CodexBaseURL}
+		credentials.Codex = runtime.ProviderCredential{APIKey: user.CodexAPIKey, BaseURL: user.CodexBaseURL, Models: user.CodexModels}
 		credentials.ClaudeCode = runtime.ProviderCredential{APIKey: user.ClaudeCodeAPIKey, BaseURL: user.ClaudeCodeBaseURL}
 		credentials.AgentCLI = runtime.AgentCLIUserCredentials(user)
+		if credentials.AgentCLI == nil {
+			credentials.AgentCLI = make(map[string]runtime.ProviderCredential)
+		}
+		// SOP Agent CLIs prefer the responsible user's own key. If it is
+		// absent, borrow only the matching platform key for DSH or Kimi Code.
+		for kind, provider := range map[string]string{"dsh": "deepseek", "kimi": "kimi"} {
+			if strings.TrimSpace(credentials.AgentCLI[kind].APIKey) != "" {
+				continue
+			}
+			shared, found := e.repo.SharedKeyByProvider(provider)
+			if !found {
+				continue
+			}
+			credentials.AgentCLI[kind] = runtime.ProviderCredential{
+				APIKey:        shared.APIKey,
+				BaseURL:       shared.InternetEnvironment,
+				Protocol:      runtime.AgentCLIProtocol(kind, ""),
+				Shared:        true,
+			}
+			if credentials.SharedAgentCLIModels == nil {
+				credentials.SharedAgentCLIModels = make(map[string][]string)
+			}
+			credentials.SharedAgentCLIModels[kind] = append([]string(nil), shared.Models...)
+		}
 	}
-	scriptAssets, _, _ := runtime.PrepareMCPServers(e.resolveScriptMCPAssets(run.ExecutionContext.ProjectID, userID), runtime.MCPTarget{GitToken: credentials.GitToken})
+	// Replay only receives the model credentials required to produce output.
+	// Do not resolve deployment extras, Git credentials or project/personal MCPs.
+	if run.ExecutionContext.IsEvolutionReplay() {
+		return credentials
+	}
+	credentials.GitHTTPCredentials = e.repo.GitHTTPCredentialSecrets(context.Background(), userID)
+	credentials.Extra = runtime.ExtraRunCredentials(userID)
+	credentials.GitSSHKeys = e.repo.GitSSHKeysForRemotes(userID, sshRepositoryURLs(run.RepositoryContexts()))
+	identity := e.resolveGitIdentityForRun(run, credentials.GitHTTPCredentials)
+	credentials.GitUserName = identity.name
+	credentials.GitUserEmail = identity.email
+	scriptAssets, _, _ := runtime.PrepareMCPServers(e.resolveRunScriptMCPAssets(run), runtime.MCPTarget{
+		GitHTTPCredentials: credentials.GitHTTPCredentials,
+		ExtraCredentials:   credentials.Extra,
+	})
 	credentials.MCPServers = scriptAssets.MCPServers
 	return credentials
 }
@@ -305,10 +361,17 @@ func (e *Engine) rebindWorkspaceHere(run domain.Run, lost bool) error {
 }
 
 func (e *Engine) releaseRunEnvironment(runID string, destroy bool) error {
+	if destroy {
+		return e.closeRunEnvironment(runID, e.sandboxes.DestroyRun)
+	}
+	return e.closeRunEnvironment(runID, nil)
+}
+
+func (e *Engine) closeRunEnvironment(runID string, removeWorkspace func(string) error) error {
 	e.runEnvMu.Lock()
 	env := e.runEnvs[runID]
 	delete(e.runEnvs, runID)
-	if destroy {
+	if removeWorkspace != nil {
 		delete(e.workspaceFacts, runID)
 	}
 	e.runEnvMu.Unlock()
@@ -317,8 +380,8 @@ func (e *Engine) releaseRunEnvironment(runID string, destroy bool) error {
 	if env != nil {
 		closeErr = env.Close(context.Background())
 	}
-	if destroy {
-		if err := e.sandboxes.DestroyRun(runID); err != nil {
+	if removeWorkspace != nil {
+		if err := removeWorkspace(runID); err != nil {
 			if closeErr != nil {
 				return fmt.Errorf("close run sandbox: %v; destroy workspace: %w", closeErr, err)
 			}

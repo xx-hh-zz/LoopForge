@@ -7,13 +7,18 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 )
 
 // adoptGenericWorkflow clones a built-in generic template into a project: the
 // workflow becomes an editable draft and every role it references is cloned
 // into the same project with remapped ids, so the copy is immediately runnable
 // instead of failing on "agent not found".
-func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinition, id, name, owner, projectID string) (domain.WorkflowDefinition, error) {
+func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinition, id, name, owner, projectID string, languages ...locale.Language) (domain.WorkflowDefinition, error) {
+	lang := locale.Chinese
+	if len(languages) > 0 {
+		lang = languages[0]
+	}
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return domain.WorkflowDefinition{}, errors.New("通用模板必须复制到具体项目后才能使用")
@@ -21,22 +26,21 @@ func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinitio
 	if _, found := h.repo.Project(projectID); !found {
 		return domain.WorkflowDefinition{}, errors.New("目标项目不存在，请刷新后重新选择")
 	}
+	if !template.AutoSelectSandbox && template.SandboxProfileID == "" {
+		return domain.WorkflowDefinition{}, errors.New("当前项目没有可用沙箱，请先在「沙箱管理」创建或共享一个沙箱")
+	}
 	if err := ensureDefaultProjectMCPs(h.repo, projectID); err != nil {
 		return domain.WorkflowDefinition{}, fmt.Errorf("安装默认 MCP: %w", err)
 	}
 	h.configureSync(h.repo.SyncConfig())
-	sandboxID := h.genericTemplateSandbox(template.SandboxProfileID, projectID)
-	if sandboxID == "" {
-		return domain.WorkflowDefinition{}, errors.New("当前项目没有可用沙箱，请先在「沙箱管理」创建或共享一个沙箱")
-	}
-	agents, err := h.cloneGenericTemplateAgents(template.ID, projectID)
+	agents, err := h.cloneGenericTemplateAgents(template.ID, projectID, lang)
 	if err != nil {
 		return domain.WorkflowDefinition{}, err
 	}
-	adopted := template
+	adopted := template.LocalizedTemplate(lang)
 	// Copy the slices so remapping node bindings can never leak back into the
 	// shared built-in catalog.
-	adopted.Nodes = append([]domain.WorkflowNode(nil), template.Nodes...)
+	adopted.Nodes = append([]domain.WorkflowNode(nil), adopted.Nodes...)
 	adopted.Edges = append([]domain.WorkflowEdge(nil), template.Edges...)
 	adopted.Tags = append(append([]string(nil), template.Tags...), "generic-source:"+template.ID)
 	adopted.Requirements = append([]domain.WorkflowRequirement(nil), template.Requirements...)
@@ -46,12 +50,12 @@ func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinitio
 	adopted.Status = "draft"
 	adopted.Version = 1
 	adopted.Revision = 0
+	adopted.SourceTemplateVersion = template.Version
 	adopted.Generic = false
 	if strings.TrimSpace(adopted.SOPLane) == "" {
 		adopted.SOPLane = domain.InferSOPLane(template)
 	}
 	adopted.CreatedAt, adopted.UpdatedAt = time.Time{}, time.Time{}
-	adopted.SandboxProfileID = sandboxID
 	for index := range adopted.Nodes {
 		if target, ok := agents[adopted.Nodes[index].AgentID]; ok {
 			adopted.Nodes[index].AgentID = target
@@ -61,7 +65,7 @@ func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinitio
 		// Deliberately no compensation deletes here. The cloned roles, rules
 		// and skills may already be referenced by a concurrent adoption that
 		// succeeded (or is still running), and deleting them would break that
-		// SOP. They are idempotently reused on the next attempt, so a failed
+		// LOOP. They are idempotently reused on the next attempt, so a failed
 		// adopt just leaves pre-created assets behind — self-healing on retry
 		// and manually removable in the catalog if never retried.
 		return domain.WorkflowDefinition{}, err
@@ -74,7 +78,11 @@ func (h *catalogHandlers) adoptGenericWorkflow(template domain.WorkflowDefinitio
 // returns the source-id -> project-id mapping used to rewrite node bindings.
 // A role that already exists in the project is reused, so adopting the
 // template twice never overwrites local edits.
-func (h *catalogHandlers) cloneGenericTemplateAgents(workflowID, projectID string) (map[string]string, error) {
+func (h *catalogHandlers) cloneGenericTemplateAgents(workflowID, projectID string, languages ...locale.Language) (map[string]string, error) {
+	lang := locale.Chinese
+	if len(languages) > 0 {
+		lang = languages[0]
+	}
 	template, ok := h.repo.GenericTemplateByWorkflow(workflowID)
 	if !ok {
 		return nil, fmt.Errorf("generic template %q not found", workflowID)
@@ -82,7 +90,7 @@ func (h *catalogHandlers) cloneGenericTemplateAgents(workflowID, projectID strin
 	now := time.Now().UTC()
 	// LoopForge rules and skills ship with the template: clone them into the
 	// project first so the role bindings can be remapped onto real assets.
-	ruleRemap, err := h.cloneGenericTemplateRules(template.Rules, projectID, now)
+	ruleRemap, err := h.cloneGenericTemplateRules(template.Rules, projectID, now, lang)
 	if err != nil {
 		return nil, err
 	}
@@ -92,20 +100,15 @@ func (h *catalogHandlers) cloneGenericTemplateAgents(workflowID, projectID strin
 	}
 	remap := make(map[string]string, len(template.Agents))
 	for _, source := range template.Agents {
-		if existing, found := h.repo.Agent(source.ID); found && existing.ProjectID == projectID {
-			h.upgradeGenericTemplateAgent(&existing, source, projectID, now)
-			remap[source.ID] = existing.ID
-			continue
-		}
 		// Projects that did not get the plain template id (a sibling project
 		// owns it) hold a deterministic <id>-<project> clone instead; reuse it
 		// so re-adopting the template never duplicates the roles.
-		if existing, found := h.repo.Agent(source.ID + "-" + projectID); found && existing.ProjectID == projectID {
+		if existing, found := findGenericProjectClone(source.ID, projectID, h.repo.Agent, func(a domain.AgentDefinition) string { return a.ProjectID }); found {
 			h.upgradeGenericTemplateAgent(&existing, source, projectID, now)
 			remap[source.ID] = existing.ID
 			continue
 		}
-		agent := source
+		agent := source.LocalizedTemplateRole(lang)
 		agent.ID = h.availableGenericAgentID(source.ID, projectID)
 		agent.ProjectID = projectID
 		agent.Shared = false
@@ -140,18 +143,17 @@ func (h *catalogHandlers) upgradeGenericTemplateAgent(existing *domain.AgentDefi
 	_ = h.repo.PutAgent(*existing)
 }
 
-func (h *catalogHandlers) cloneGenericTemplateRules(sources []domain.RuleDefinition, projectID string, now time.Time) (map[string]string, error) {
+func (h *catalogHandlers) cloneGenericTemplateRules(sources []domain.RuleDefinition, projectID string, now time.Time, lang locale.Language) (map[string]string, error) {
 	remap := make(map[string]string, len(sources))
 	for _, source := range sources {
-		if existing, found := h.repo.Rule(source.ID); found && existing.ProjectID == projectID {
-			remap[source.ID] = existing.ID
-			continue
-		}
-		if existing, found := h.repo.Rule(source.ID + "-" + projectID); found && existing.ProjectID == projectID {
+		if existing, found := findGenericProjectClone(source.ID, projectID, h.repo.Rule, func(v domain.RuleDefinition) string { return v.ProjectID }); found {
 			remap[source.ID] = existing.ID
 			continue
 		}
 		rule := source
+		rule.Name = lang.Message(rule.Name)
+		rule.Description = lang.Message(rule.Description)
+		rule.Content = lang.Message(rule.Content)
 		rule.ID = h.availableGenericRuleID(source.ID, projectID)
 		rule.ProjectID = projectID
 		rule.Shared = false
@@ -167,11 +169,7 @@ func (h *catalogHandlers) cloneGenericTemplateRules(sources []domain.RuleDefinit
 func (h *catalogHandlers) cloneGenericTemplateSkills(sources []domain.SkillDefinition, projectID string, now time.Time) (map[string]string, error) {
 	remap := make(map[string]string, len(sources))
 	for _, source := range sources {
-		if existing, found := h.repo.Skill(source.ID); found && existing.ProjectID == projectID {
-			remap[source.ID] = existing.ID
-			continue
-		}
-		if existing, found := h.repo.Skill(source.ID + "-" + projectID); found && existing.ProjectID == projectID {
+		if existing, found := findGenericProjectClone(source.ID, projectID, h.repo.Skill, func(v domain.SkillDefinition) string { return v.ProjectID }); found {
 			remap[source.ID] = existing.ID
 			continue
 		}
@@ -180,7 +178,7 @@ func (h *catalogHandlers) cloneGenericTemplateSkills(sources []domain.SkillDefin
 		skill.ProjectID = projectID
 		skill.Shared = false
 		skill.UpdatedAt = now
-		if err := h.repo.PutSkill(skill); err != nil {
+		if err := h.repo.CreateSkill(skill); err != nil {
 			return nil, err
 		}
 		remap[source.ID] = skill.ID
@@ -211,6 +209,19 @@ func remapAssetIDs(ids []string, remap map[string]string) []string {
 // re-adopting the template in the same project never piles up duplicates.
 func genericAssetIDCandidates(sourceID, projectID string) []string {
 	return []string{sourceID, sourceID + "-" + projectID}
+}
+
+// findGenericProjectClone returns the first genericAssetIDCandidates entry that
+// already exists and belongs to projectID, so re-adopting a template reuses the
+// project's clone instead of creating a duplicate.
+func findGenericProjectClone[T any](sourceID, projectID string, lookup func(string) (T, bool), ownerOf func(T) string) (T, bool) {
+	for _, id := range genericAssetIDCandidates(sourceID, projectID) {
+		if existing, found := lookup(id); found && ownerOf(existing) == projectID {
+			return existing, true
+		}
+	}
+	var zero T
+	return zero, false
 }
 
 func (h *catalogHandlers) availableGenericRuleID(sourceID, projectID string) string {

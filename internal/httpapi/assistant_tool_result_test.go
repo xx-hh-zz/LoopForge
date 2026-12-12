@@ -10,6 +10,7 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
 	"agentflow/internal/tracker"
@@ -178,7 +179,7 @@ func TestFitAssistantToolResultLeavesDefinitionsAndTextUnchanged(t *testing.T) {
 	// Indented JSON that fits once compacted keeps every item.
 	short := make([]map[string]any, 0, 20)
 	for i := 0; i < 20; i++ {
-		short = append(short, map[string]any{"id": fmt.Sprintf("wf%d", i), "name": "SOP", "status": "published"})
+		short = append(short, map[string]any{"id": fmt.Sprintf("wf%d", i), "name": "LOOP", "status": "published"})
 	}
 	indented, _ := json.MarshalIndent(map[string]any{"items": short}, strings.Repeat(" ", 600), "\t")
 	if len(indented) <= assistantToolResultBudget {
@@ -303,7 +304,7 @@ func TestAssistantPlatformFieldsAndModelCatalog(t *testing.T) {
 func TestAssistantPromptExplainsLargeResultsWithoutRestrictingSubAgents(t *testing.T) {
 	for _, mode := range []string{AssistantApprovalConfirm, AssistantApprovalAssisted, AssistantApprovalAuto} {
 		prompt := assistantSystemPromptForMode(mode)
-		for _, want := range []string{"workbench_workspace_command", "fields=id,name,model", "ids（逗号分隔的 id）", "executor_models_list"} {
+		for _, want := range []string{"CLI 原生命令工具", "fields=id,name,model", "ids（逗号分隔的 id）", "executor_models_list"} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("mode %s prompt lacks %q", mode, want)
 			}
@@ -316,13 +317,16 @@ func TestAssistantPromptExplainsLargeResultsWithoutRestrictingSubAgents(t *testi
 	}
 }
 
-func TestConversationWorkspaceGoalIsNotAPendingTask(t *testing.T) {
-	run := domain.Run{ID: "run-ws", Kind: domain.RunKindWorkspace, Input: "对话改代码：只读解析 JSON"}
-	if !run.IsWorkspace() {
-		t.Fatal("fixture must be a conversation workspace")
-	}
-	got := describeConversationWorkspace(run)
-	if !strings.Contains(got, "run-ws「只读解析 JSON」（「」里是开区时的目标") || !strings.Contains(got, "不代表还有待办任务") || !strings.Contains(got, "run-ws") {
+// A workspace is described by its environment, never by an old goal that
+// would read like pending work.
+func TestConversationWorkspaceDescribedByEnvironment(t *testing.T) {
+	run := domain.Run{ID: "run-ws", Kind: domain.RunKindWorkspace, Input: "对话改代码：只读解析 JSON", WorkflowSnapshot: domain.WorkflowDefinition{SandboxProfileID: "generic-docker"}}
+	got := describeConversationWorkspace(run, locale.Chinese)
+	if got != "对话工作区 run-ws（运行环境 generic-docker，在线）" {
 		t.Fatalf("workspace description=%s", got)
+	}
+	run.Repositories = []domain.RepositoryContext{{Name: "web"}}
+	if got := describeConversationWorkspace(run, locale.Chinese); !strings.Contains(got, "预检出仓库 web") {
+		t.Fatalf("legacy workspace description=%s", got)
 	}
 }

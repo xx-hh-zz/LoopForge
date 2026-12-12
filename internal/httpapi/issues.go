@@ -13,6 +13,7 @@ import (
 
 	"agentflow/internal/auth"
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/repo"
 	"agentflow/internal/tracker"
 
@@ -64,19 +65,7 @@ func (h issuesHandlers) importTAPD(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": "project not found"})
 		return
 	}
-	ids := make([]string, 0, len(req.RepositoryIDs)+1)
-	seen := map[string]bool{}
-	for _, id := range req.RepositoryIDs {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		ids = append(ids, id)
-	}
-	if id := strings.TrimSpace(req.RepositoryID); id != "" && !seen[id] {
-		ids = append([]string{id}, ids...)
-	}
+	ids := tapdImportRepositoryIDs(req.RepositoryID, req.RepositoryIDs)
 	if len(ids) == 0 {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": "请至少选择一个代码仓库"})
 		return
@@ -109,17 +98,7 @@ func (h issuesHandlers) importTAPD(c *gin.Context) {
 		return
 	}
 	h.bindRequirementPlaybook(&issue)
-	if req.BaseBranch != nil || req.RepositoryBranches != nil || issue.RepositoryID != probe.RepositoryID {
-		issue.BaseBranch = probe.BaseBranch
-	}
-	issue.RepositoryIDs = probe.RepositoryIDs
-	issue.RepositoryID = probe.RepositoryID
-	if req.RepositoryBranches != nil || req.BaseBranch != nil {
-		issue.RepositoryBranches = probe.RepositoryBranches
-	} else {
-		h.inheritIssueRepositoryBranches(&issue, previous)
-		h.normalizeLegacyIssueBaseBranch(&issue)
-	}
+	h.applyTAPDImportRepositories(&issue, previous, probe, req.BaseBranch != nil || req.RepositoryBranches != nil)
 	if err := h.bindIssueRepositories(&issue); err != nil {
 		c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -133,6 +112,43 @@ func (h issuesHandlers) importTAPD(c *gin.Context) {
 	c.JSON(http.StatusOK, stored)
 }
 
+// tapdImportRepositoryIDs trims and deduplicates the requested repositories,
+// keeping their order. The legacy single repository goes first when it is not
+// already listed.
+func tapdImportRepositoryIDs(primary string, ids []string) []string {
+	out := make([]string, 0, len(ids)+1)
+	seen := map[string]bool{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if id := strings.TrimSpace(primary); id != "" && !seen[id] {
+		out = append([]string{id}, out...)
+	}
+	return out
+}
+
+// applyTAPDImportRepositories writes the validated repository selection back
+// onto the imported issue. Explicit branches from the request win; otherwise
+// branches are inherited from the previously stored issue.
+func (h issuesHandlers) applyTAPDImportRepositories(issue *domain.Issue, previous, probe domain.Issue, explicitBranches bool) {
+	if explicitBranches || issue.RepositoryID != probe.RepositoryID {
+		issue.BaseBranch = probe.BaseBranch
+	}
+	issue.RepositoryIDs = probe.RepositoryIDs
+	issue.RepositoryID = probe.RepositoryID
+	if explicitBranches {
+		issue.RepositoryBranches = probe.RepositoryBranches
+	} else {
+		h.inheritIssueRepositoryBranches(issue, previous)
+		h.normalizeLegacyIssueBaseBranch(issue)
+	}
+}
+
 func (h issuesHandlers) issues(c *gin.Context) {
 	r := c.Request
 	if r.Method == http.MethodGet {
@@ -144,6 +160,24 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			Q:         strings.TrimSpace(c.Query("q")),
 			Assignee:  strings.TrimSpace(c.Query("assignee")),
 		})
+		if allowedProjects, restricted := h.visibleProjectIDSet(r); restricted {
+			visible := make([]domain.Issue, 0, len(items))
+			for _, item := range items {
+				if item.ProjectID == "" || allowedProjects[item.ProjectID] {
+					visible = append(visible, item)
+				}
+			}
+			items = visible
+		}
+		// The list keeps the compact audit summaries. Full field values are
+		// only needed by the detail drawer.
+		for index := range items {
+			operations := slices.Clone(items[index].Operations)
+			for op := range operations {
+				operations[op].Changes = nil
+			}
+			items[index].Operations = operations
+		}
 		if _, ok := c.GetQuery("limit"); !ok {
 			views, err := h.issueDeletionViews(items)
 			if err != nil {
@@ -193,16 +227,16 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		return
 	}
 	if r.Method == http.MethodPut || r.Method == http.MethodPost {
-		var req struct {
-			domain.Issue
-			SyncTarget string  `json:"syncTarget"`
-			TapdID     *string `json:"tapdId"`
-			BaseBranch *string `json:"baseBranch"`
+		var req issueWriteRequest
+		files, ok := decodeIssueWrite(c, &req)
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
 		}
-		if !decode(c, &req) {
+		if !ok {
 			return
 		}
 		v := req.Issue
+		v.Operations = nil
 		branchesProvided := v.RepositoryBranches != nil
 		existing, found := h.repo.Issue(v.ID)
 		// Only a conversation workspace records which conversation created a
@@ -227,6 +261,10 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			}
 			v = mergeIssueEdit(v, existing)
 		} else if !h.requireProjectWriter(c, v.ProjectID) {
+			return
+		}
+		if len(files) > 0 && (v.ID != "" || (req.SyncTarget != "" && !strings.EqualFold(req.SyncTarget, "local"))) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "图片只能随新需求一起保存到平台"})
 			return
 		}
 		// Clients such as the AI assistant echo a fetched issue back. Resending
@@ -290,10 +328,12 @@ func (h issuesHandlers) issues(c *gin.Context) {
 			return
 		}
 		// Clarification is optional: saving a ticket never scores it or starts
-		// a round. Binding SOP or repositories must not invent a status.
+		// a round. Binding LOOP or repositories must not invent a status.
 		if found {
 			keepExistingTrackerBinding(&v, existing)
 		} else {
+			// Only the server records audit entries for a newly created issue.
+			v.Operations = nil
 			keepExistingTrackerBinding(&v, domain.Issue{})
 		}
 		if !found && !repo.IssueBoundToTracker(v) {
@@ -332,10 +372,20 @@ func (h issuesHandlers) issues(c *gin.Context) {
 		}
 		if !found {
 			h.recordIssueOperation(c, &v, "create", "创建需求")
-		} else if detail := issueChangeDetail(existing, v); detail != "" {
-			h.recordIssueOperation(c, &v, "update", detail)
+		} else if detail, changes := issueChangeDetail(existing, v); len(changes) != 0 {
+			h.recordIssueOperation(c, &v, "update", detail, changes...)
 		}
-		if err := h.repo.PutIssue(v); err != nil {
+		var err error
+		if len(files) > 0 {
+			images, ok := readIssueImages(c, files)
+			if !ok {
+				return
+			}
+			err = h.repo.CreateIssueWithImages(v, images)
+		} else {
+			err = h.repo.PutIssue(v)
+		}
+		if err != nil {
 			respond(c, err)
 			return
 		}
@@ -373,6 +423,9 @@ func mergeIssueEdit(v, existing domain.Issue) domain.Issue {
 	}
 	if v.Kind == "" {
 		v.Kind = existing.Kind
+	}
+	if strings.TrimSpace(v.SOPMode) == "" {
+		v.SOPMode = existing.SOPMode
 	}
 	if v.AssigneeID == "" {
 		v.AssigneeID = existing.AssigneeID
@@ -425,10 +478,12 @@ type issueRoute struct {
 
 var issueRoutes = map[string]issueRoute{
 	"/api/issues/:id":                     {handle: issuesHandlers.issueDetail, methods: []string{http.MethodGet, http.MethodDelete}},
+	"/api/issues/:id/images/:imageId":     {handle: issuesHandlers.issueImage, methods: []string{http.MethodGet}},
 	"/api/issues/:id/comments":            {handle: issuesHandlers.addIssueComment, methods: []string{http.MethodPost}},
 	"/api/issues/:id/runs":                {handle: issuesHandlers.issueRuns, methods: []string{http.MethodGet}},
 	"/api/issues/:id/clarification":       {handle: issuesHandlers.submitIssueClarification, methods: []string{http.MethodPost}},
 	"/api/issues/:id/chat-clarify":        {handle: issuesHandlers.chatClarifyIssue, methods: []string{http.MethodGet, http.MethodPost}},
+	"/api/issues/:id/clarify-models":      {handle: issuesHandlers.clarifyModels, methods: []string{http.MethodGet}},
 	"/api/issues/:id/chat-clarify/cancel": {handle: issuesHandlers.cancelChatClarifyIssue, methods: []string{http.MethodPost}},
 	"/api/issues/:id/reopen":              {handle: issuesHandlers.reopenIssue, methods: []string{http.MethodPost}},
 	"/api/issues/:id/close":               {handle: issuesHandlers.closeIssue, methods: []string{http.MethodPost}},
@@ -436,6 +491,7 @@ var issueRoutes = map[string]issueRoute{
 	"/api/issues/:id/requirement":         {handle: issuesHandlers.issueRequirement, methods: []string{http.MethodGet}},
 	"/api/issues/:id/sops":                {handle: issuesHandlers.issueSOPs, methods: []string{http.MethodGet, http.MethodPut}},
 	"/api/issues/:id/dispatch":            {handle: issuesHandlers.dispatchIssueRoute, methods: []string{http.MethodPost}},
+	"/api/issues/:id/dispatch-preflight":  {handle: issuesHandlers.dispatchIssueRoute, methods: []string{http.MethodPost}},
 }
 
 func (h issuesHandlers) issue(c *gin.Context) {
@@ -449,7 +505,11 @@ func (h issuesHandlers) issue(c *gin.Context) {
 		http.NotFound(c.Writer, c.Request)
 		return
 	}
-	if c.Request.Method != http.MethodGet && !h.requireProjectWriter(c, issue.ProjectID) {
+	if c.Request.Method == http.MethodGet {
+		if !h.requireProjectReader(c, issue.ProjectID) {
+			return
+		}
+	} else if !h.requireProjectWriter(c, issue.ProjectID) {
 		return
 	}
 	if c.FullPath() == "/api/issues/:id" && c.Request.Method == http.MethodDelete {
@@ -457,6 +517,29 @@ func (h issuesHandlers) issue(c *gin.Context) {
 		return
 	}
 	route.handle(h, c, issue)
+}
+
+// Use the account that will execute the clarification. This catalog is only
+// available to callers allowed to start the clarification.
+func (h issuesHandlers) clarifyModels(c *gin.Context, issue domain.Issue) {
+	if !h.requireProjectWriter(c, issue.ProjectID) {
+		return
+	}
+	user, err := h.repo.ResponsibleUser(issue)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	ctx := c.Request.Context()
+	catalog := personalCodeBuddyCatalog(ctx, user)
+	catalog.Engines = assistantEngineOptions(user, false)
+	if user.AssistantDefaults != (domain.AssistantDefaults{}) {
+		catalog.Preferences = &user.AssistantDefaults
+	}
+	models, _ := assistantEngineModels(ctx, user, nil)
+	catalog.Models = append(selectableCodeBuddyModels(catalog.Models), models...)
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(http.StatusOK, catalog)
 }
 
 func actorLabel(user *auth.User) (string, int64) {
@@ -475,13 +558,20 @@ func actorLabel(user *auth.User) (string, int64) {
 	}
 }
 
-func (h issuesHandlers) recordIssueOperation(c *gin.Context, issue *domain.Issue, action, detail string) {
+// recordIssueOperation appends one audit entry. Actor is always the platform
+// account whose permissions were used; a call made for a chat turn also
+// records the IM sender that asked for it (see botChatActor).
+func (h issuesHandlers) recordIssueOperation(c *gin.Context, issue *domain.Issue, action, detail string, changes ...domain.IssueFieldChange) {
 	if issue == nil {
 		return
 	}
 	user, _ := h.requestUser(c.Request, true)
 	actor, id := actorLabel(user)
-	issue.AppendOperation(domain.IssueOperation{Actor: actor, ActorUserID: id, Action: action, Detail: detail})
+	op := domain.IssueOperation{Actor: actor, ActorUserID: id, Action: action, Detail: detail, Changes: changes}
+	if chat, ok := botChatActorFrom(c.Request.Context()); ok {
+		op.ActorChannel, op.ActorSender, op.ActorSenderName = chat.Channel, chat.SenderID, chat.SenderName
+	}
+	issue.AppendOperation(op)
 }
 
 func (h issuesHandlers) appendStoredOperation(c *gin.Context, issueID, action, detail string) (domain.Issue, error) {
@@ -523,44 +613,126 @@ func issueStatusName(status string) string {
 	}
 }
 
-func issueChangeDetail(before, after domain.Issue) string {
+func issueChangeDetail(before, after domain.Issue) (string, []domain.IssueFieldChange) {
 	var parts []string
+	var changes []domain.IssueFieldChange
+	change := func(label, from, to string) {
+		if from == to {
+			return
+		}
+		changes = append(changes, issueFieldChange(label, from, to))
+		if label == "描述" {
+			from, to = issueDescriptionChanges(from, to)
+		}
+		if from == "" {
+			from = "未设置"
+		}
+		if to == "" {
+			to = "清除"
+		}
+		parts = append(parts, fmt.Sprintf("%s %s → %s", label, clipRunText(from, 240), clipRunText(to, 240)))
+	}
+	assignee := func(issue domain.Issue) string {
+		if issue.AssigneeUserID > 0 {
+			return "用户 " + strconv.FormatInt(issue.AssigneeUserID, 10)
+		}
+		return issue.AssigneeID
+	}
+	branch := func(name string) string {
+		if name == "" {
+			return "自动新建"
+		}
+		return name
+	}
 	if before.Status != after.Status && after.Status != "" {
-		parts = append(parts, "状态 "+issueStatusName(before.Status)+" → "+issueStatusName(after.Status))
+		change("状态", issueStatusName(before.Status), issueStatusName(after.Status))
 	}
-	if strings.TrimSpace(before.Title) != strings.TrimSpace(after.Title) && strings.TrimSpace(after.Title) != "" {
-		parts = append(parts, "标题")
-	}
-	if strings.TrimSpace(before.Description) != strings.TrimSpace(after.Description) {
-		parts = append(parts, "描述")
-	}
-	if before.AssigneeUserID != after.AssigneeUserID || before.AssigneeID != after.AssigneeID {
-		parts = append(parts, "责任人")
-	}
-	if before.WorkflowID != after.WorkflowID && after.WorkflowID != "" {
-		parts = append(parts, "关联 SOP")
-	}
-	if before.TapdID != after.TapdID {
-		if after.TapdID == "" {
-			parts = append(parts, "清除统计关联 TAPD ID")
-		} else {
-			parts = append(parts, "统计关联 TAPD ID "+after.TapdID)
-		}
-	}
-	if before.BaseBranch != after.BaseBranch {
-		if after.BaseBranch == "" {
-			parts = append(parts, "工作分支改为自动新建")
-		} else {
-			parts = append(parts, "继续已有工作分支 "+after.BaseBranch)
-		}
+	change("标题", strings.TrimSpace(before.Title), strings.TrimSpace(after.Title))
+	change("描述", strings.TrimSpace(before.Description), strings.TrimSpace(after.Description))
+	change("责任人", assignee(before), assignee(after))
+	change("关联 LOOP", before.WorkflowID, after.WorkflowID)
+	change("统计关联 TAPD ID", before.TapdID, after.TapdID)
+	change("继续开发分支", branch(before.BaseBranch), branch(after.BaseBranch))
+	if !slices.Equal(before.RepositoryIDs, after.RepositoryIDs) || before.RepositoryID != after.RepositoryID {
+		change("代码仓库", strings.Join(issueAuditRepositoryIDs(before), "、"), strings.Join(issueAuditRepositoryIDs(after), "、"))
 	}
 	if !maps.Equal(before.RepositoryBranches, after.RepositoryBranches) {
-		parts = append(parts, "各仓库继续开发分支")
+		branches := make(map[string]string)
+		maps.Copy(branches, before.RepositoryBranches)
+		maps.Copy(branches, after.RepositoryBranches)
+		for _, repository := range slices.Sorted(maps.Keys(branches)) {
+			change("工作分支（"+repository+"）", branch(before.RepositoryBranches[repository]), branch(after.RepositoryBranches[repository]))
+		}
 	}
-	if before.Priority != after.Priority && after.Priority != "" {
-		parts = append(parts, "优先级")
+	change("优先级", before.Priority, after.Priority)
+	change("项目", before.ProjectID, after.ProjectID)
+	if before.AutomationState != after.AutomationState {
+		state := func(value string) string {
+			if value == "ignored" {
+				return "不参与"
+			}
+			return "参与"
+		}
+		change("定时 LOOP", state(before.AutomationState), state(after.AutomationState))
 	}
-	return strings.Join(parts, "、")
+	return strings.Join(parts, "\n"), changes
+}
+
+func issueFieldChange(field, before, after string) domain.IssueFieldChange {
+	const maxRunes = 4096
+	oldRunes, newRunes := []rune(before), []rune(after)
+	if len(oldRunes) <= maxRunes && len(newRunes) <= maxRunes {
+		return domain.IssueFieldChange{Field: field, Before: before, After: after}
+	}
+	prefix := issueChangePrefix(oldRunes, newRunes)
+	// Keep the changed portion in the excerpt even when a large, common
+	// Markdown prefix would fill the whole preview.
+	start := max(0, prefix-80)
+	excerpt := func(value []rune) string {
+		return string(value[start:min(start+maxRunes, len(value))])
+	}
+	return domain.IssueFieldChange{Field: field, Before: excerpt(oldRunes), After: excerpt(newRunes), Truncated: true}
+}
+
+func issueChangePrefix(before, after []rune) int {
+	limit := min(len(before), len(after))
+	prefix := 0
+	for prefix < limit && before[prefix] == after[prefix] {
+		prefix++
+	}
+	return prefix
+}
+
+func issueAuditRepositoryIDs(issue domain.Issue) []string {
+	if len(issue.RepositoryIDs) == 0 && issue.RepositoryID != "" {
+		return []string{issue.RepositoryID}
+	}
+	return issue.RepositoryIDs
+}
+
+func issueDescriptionChanges(before, after string) (string, string) {
+	if before == after {
+		return "", ""
+	}
+	oldRunes, newRunes := []rune(before), []rune(after)
+	limit := min(len(oldRunes), len(newRunes))
+	prefix := issueChangePrefix(oldRunes, newRunes)
+	suffix := 0
+	for suffix < limit-prefix && oldRunes[len(oldRunes)-suffix-1] == newRunes[len(newRunes)-suffix-1] {
+		suffix++
+	}
+	quote := func(runes []rune) string {
+		changed := runes[prefix : len(runes)-suffix]
+		if len(changed) == 0 {
+			return "空"
+		}
+		value := string(changed[:min(len(changed), 180)])
+		if len(changed) > 180 {
+			value += "…"
+		}
+		return strconv.Quote(value)
+	}
+	return quote(oldRunes), quote(newRunes)
 }
 
 // promoteClarifiedIssueTodo 澄清完成后，把尚未进入业务流转的需求归入「待处理」（todo）。
@@ -573,38 +745,49 @@ func promoteClarifiedIssueTodo(issue *domain.Issue) {
 }
 
 const (
-	clarificationHeading       = "## LoopForge 澄清结论"
-	legacyClarificationHeading = "## AgentFlow 澄清结论"
+	clarificationHeading        = "## LoopForge 澄清结论"
+	legacyClarificationHeading  = "## AgentFlow 澄清结论"
+	englishClarificationHeading = "## LoopForge clarification conclusion"
 )
 
-func appendClarificationDescription(description, summary string) string {
+func appendClarificationDescription(lang locale.Language, description, summary string) string {
 	summary = strings.TrimSpace(summary)
 	if summary == "" {
 		return description
 	}
-	block := clarificationHeading + "\n\n" + summary
-	desc := strings.TrimRight(description, " \t\n")
-	// Descriptions written before the rename still carry the old heading; replace
-	// that block too so a re-clarified issue keeps a single conclusion.
-	for _, heading := range []string{clarificationHeading, legacyClarificationHeading} {
-		if i := strings.Index(desc, heading); i >= 0 {
-			desc = strings.TrimRight(desc[:i], " \t\n")
-		}
-	}
+	block := lang.Text(clarificationHeading, englishClarificationHeading) + "\n\n" + summary
+	desc, _ := splitClarificationDescription(description)
+	desc = strings.TrimRight(desc, " \t\r\n")
 	if desc == "" {
 		return block
 	}
 	return desc + "\n\n" + block
 }
 
-func clarificationComment(issue domain.Issue, summary string) string {
-	source := "工作项"
-	if issue.Source == "gongfeng" {
-		source = "工蜂 Issue"
-	} else if issue.Source == "tapd" {
-		source = "TAPD 需求"
+// splitClarificationDescription finds the generated conclusion, including the
+// heading used before the rename. The conclusion is stored at the end.
+func splitClarificationDescription(description string) (body, summary string) {
+	offset := 0
+	for line := range strings.SplitAfterSeq(description, "\n") {
+		heading := strings.TrimRight(line, " \t\r\n")
+		if heading == clarificationHeading || heading == legacyClarificationHeading || heading == englishClarificationHeading {
+			return strings.TrimRight(description[:offset], " \t\r\n"), strings.TrimSpace(description[offset+len(line):])
+		}
+		offset += len(line)
 	}
-	return fmt.Sprintf("%s\n\n%s\n\n---\n来源：%s `%s`，由 LoopForge 基于当前描述和用户回答生成。", clarificationHeading, strings.TrimSpace(summary), source, issue.ID)
+	return description, ""
+}
+
+func clarificationComment(issue domain.Issue, summary string) string {
+	lang := locale.Language(issue.Clarification.Language)
+	source := lang.Text("工作项", "work item")
+	if issue.Source == "gongfeng" {
+		source = lang.Text("工蜂 Issue", "Gongfeng issue")
+	} else if issue.Source == "tapd" {
+		source = lang.Text("TAPD 需求", "TAPD requirement")
+	}
+	return fmt.Sprintf(lang.Text("%s\n\n%s\n\n---\n来源：%s `%s`，由 LoopForge 基于当前描述和用户回答生成。",
+		"%s\n\n%s\n\n---\nLoopForge generated this conclusion for %s `%s` from the current description and answers."), lang.Text(clarificationHeading, englishClarificationHeading), strings.TrimSpace(summary), source, issue.ID)
 }
 
 func (h issuesHandlers) bindIssueRepositories(v *domain.Issue) error {
@@ -642,6 +825,7 @@ type issueListQuery struct {
 
 func filterIssues(items []domain.Issue, q issueListQuery) []domain.Issue {
 	out := make([]domain.Issue, 0, len(items))
+	needle := strings.ToLower(strings.TrimSpace(q.Q))
 	for _, item := range items {
 		if q.ProjectID != "" && item.ProjectID != q.ProjectID {
 			continue
@@ -652,32 +836,11 @@ func filterIssues(items []domain.Issue, q issueListQuery) []domain.Issue {
 		if !csvContainsFold(q.Source, item.Source) {
 			continue
 		}
-		if q.Assignee != "" {
-			if strings.EqualFold(q.Assignee, "unassigned") {
-				if item.AssigneeUserID != 0 || strings.TrimSpace(item.AssigneeID) != "" {
-					continue
-				}
-			} else {
-				matched := false
-				if item.AssigneeUserID > 0 && strconv.FormatInt(item.AssigneeUserID, 10) == q.Assignee {
-					matched = true
-				} else if strings.EqualFold(item.AssigneeID, q.Assignee) {
-					matched = true
-				}
-				if !matched {
-					continue
-				}
-			}
+		if q.Assignee != "" && !issueMatchesAssignee(item, q.Assignee) {
+			continue
 		}
-		if q.Q != "" {
-			needle := strings.ToLower(strings.TrimSpace(q.Q))
-			hay := strings.ToLower(item.Title + " " + item.ID + " " + strconv.Itoa(item.Number) + " " + item.RequirementTAPDID())
-			if item.ExternalRef != nil {
-				hay += " " + strings.ToLower(item.ExternalRef.ExternalID)
-			}
-			if !strings.Contains(hay, needle) && !fuzzyIssueTitleMatch(item.Title, needle) {
-				continue
-			}
+		if q.Q != "" && !issueMatchesQuery(item, needle) {
+			continue
 		}
 		out = append(out, item)
 	}
@@ -691,6 +854,29 @@ func filterIssues(items []domain.Issue, q issueListQuery) []domain.Issue {
 		return out[i].ID > out[j].ID
 	})
 	return out
+}
+
+// issueMatchesAssignee reports whether item matches a non-empty assignee
+// filter: "unassigned" (case-insensitive) selects issues with no assignee,
+// otherwise the value matches the numeric user ID or the AssigneeID.
+func issueMatchesAssignee(item domain.Issue, assignee string) bool {
+	if strings.EqualFold(assignee, "unassigned") {
+		return item.AssigneeUserID == 0 && strings.TrimSpace(item.AssigneeID) == ""
+	}
+	if item.AssigneeUserID > 0 && strconv.FormatInt(item.AssigneeUserID, 10) == assignee {
+		return true
+	}
+	return strings.EqualFold(item.AssigneeID, assignee)
+}
+
+// issueMatchesQuery reports whether the lower-cased, trimmed needle appears in
+// the issue's searchable text or fuzzily matches its title.
+func issueMatchesQuery(item domain.Issue, needle string) bool {
+	hay := strings.ToLower(item.Title + " " + item.ID + " " + strconv.Itoa(item.Number) + " " + item.RequirementTAPDID())
+	if item.ExternalRef != nil {
+		hay += " " + strings.ToLower(item.ExternalRef.ExternalID)
+	}
+	return strings.Contains(hay, needle) || fuzzyIssueTitleMatch(item.Title, needle)
 }
 
 func fuzzyIssueTitleMatch(title, query string) bool {
@@ -757,7 +943,7 @@ func normalizeSOPBindings(store *repo.Store, projectID string, in []domain.Issue
 	bindings := domain.NormalizeSOPBindings(in)
 	for i, binding := range bindings {
 		if !knownWorkflow(store, binding.WorkflowID) {
-			return nil, fmt.Errorf("SOP %s 不存在", binding.WorkflowID)
+			return nil, fmt.Errorf("LOOP %s 不存在", binding.WorkflowID)
 		}
 		if binding.AssigneeUserID > 0 {
 			if _, ok := store.User(binding.AssigneeUserID); !ok {
@@ -765,7 +951,7 @@ func normalizeSOPBindings(store *repo.Store, projectID string, in []domain.Issue
 			}
 		}
 		if wf, ok := store.Workflow(binding.WorkflowID); ok && strings.TrimSpace(wf.ProjectID) != "" && wf.ProjectID != projectID && !wf.Shared && !wf.Generic {
-			return nil, fmt.Errorf("SOP %s 不属于当前项目", binding.WorkflowID)
+			return nil, fmt.Errorf("LOOP %s 不属于当前项目", binding.WorkflowID)
 		}
 		bindings[i] = binding
 	}
@@ -773,7 +959,7 @@ func normalizeSOPBindings(store *repo.Store, projectID string, in []domain.Issue
 }
 
 func (h issuesHandlers) bindRequirementPlaybook(issue *domain.Issue) {
-	if issue == nil || !domain.IsRequirementWorkItem(*issue) {
+	if issue == nil || !domain.IsRequirementWorkItem(*issue) || issue.WithoutSOP() {
 		return
 	}
 	project, ok := h.repo.Project(issue.ProjectID)

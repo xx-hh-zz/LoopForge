@@ -346,3 +346,118 @@ func (h *usersHandlers) savePlatformCodeBuddyKey(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, h.repo.PlatformCodeBuddyKeyStatus())
 }
+
+// ==========================================
+// 新增：管理员配置 Kimi / DeepSeek 共享 Key 的接口
+// ==========================================
+
+type platformKimiKeyResponse struct {
+	repo.PlatformKimiKeyStatus
+	Catalog []assistantModel `json:"catalog"`
+}
+
+func (h *usersHandlers) platformKimiKey(c *gin.Context) {
+	lang := locale.Request(c.Request)
+	switch c.Request.Method {
+	case http.MethodGet:
+		if !h.isPlatformAdmin(c.Request) {
+			c.JSON(http.StatusForbidden, gin.H{"error": lang.Text("只有平台管理员可以查看共享 Key", "Only platform administrators can view the shared key.")})
+			return
+		}
+		provider := normalizeKimiProvider(c.Query("provider"))
+		status := h.repo.PlatformKimiKeyStatus(provider)
+		c.JSON(http.StatusOK, platformKimiKeyResponse{PlatformKimiKeyStatus: status})
+	case http.MethodPut:
+		h.savePlatformKimiKey(c)
+	case http.MethodDelete:
+		if !h.platformAdminWrite(c) {
+			return
+		}
+		provider := normalizeKimiProvider(c.Query("provider"))
+		if err := h.repo.ClearPlatformKimiKey(provider); err != nil {
+			respond(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, h.repo.PlatformKimiKeyStatus(provider))
+	default:
+		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})
+	}
+}
+
+func (h *usersHandlers) savePlatformKimiKey(c *gin.Context) {
+	if !h.platformAdminWrite(c) {
+		return
+	}
+	lang := locale.Request(c.Request)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var input struct {
+		Provider string   `json:"provider"`
+		APIKey   string   `json:"apiKey"`
+		BaseURL  string   `json:"baseUrl"`
+		Models   []string `json:"models"`
+	}
+	if c.ShouldBindJSON(&input) != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid shared key request"})
+		return
+	}
+	provider := normalizeKimiProvider(input.Provider)
+
+	key := strings.TrimSpace(input.APIKey)
+	if len(key) > 4096 || strings.ContainsAny(key, " \t\r\n") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("API Key 格式不正确", "Invalid API key format.")})
+		return
+	}
+
+	baseURL := strings.TrimSpace(input.BaseURL)
+	if baseURL == "" {
+		if provider == "deepseek" {
+			baseURL = "https://api.deepseek.com/v1"
+		} else {
+			baseURL = "https://api.moonshot.cn/v1"
+		}
+	}
+
+	var models []string
+	seen := map[string]bool{}
+	for _, raw := range input.Models {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		if !sharedModelPattern.MatchString(id) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("模型 ID 格式不正确：", "Invalid model ID format: ") + id})
+			return
+		}
+		seen[id] = true
+		models = append(models, id)
+	}
+	if len(models) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("请至少选择一个允许使用的模型", "Please select at least one allowed model.")})
+		return
+	}
+
+	var actorID int64
+	if current, ok := h.requestUser(c.Request, true); ok {
+		actorID = current.ID
+	}
+
+	err := h.repo.SetPlatformKimiKey(repo.PlatformKimiKeyUpdate{
+		Provider: provider,
+		APIKey:   key,
+		BaseURL:  baseURL,
+		Models:   models,
+	}, actorID)
+
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, h.repo.PlatformKimiKeyStatus(provider))
+}
+
+func normalizeKimiProvider(provider string) string {
+	if strings.EqualFold(strings.TrimSpace(provider), "deepseek") {
+		return "deepseek"
+	}
+	return "kimi"
+}

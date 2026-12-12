@@ -8,17 +8,9 @@ import (
 
 // User 表示系统注册或登录的员工实体，用于后续资源归属与权限隔离。
 type User struct {
-<<<<<<< HEAD
-	KimiAPIKey     string `gorm:"column:kimi_api_key"`
-	DeepSeekAPIKey string `gorm:"column:deepseek_api_key"`
-	CodexAPIKey                string `json:"codexApiKey,omitempty"`
-	CodexAPIKeyConfigured      bool   `json:"codexApiKeyConfigured,omitempty"`
-	CodexBaseURL               string `json:"codexBaseUrl,omitempty"`
-	ClaudeCodeAPIKey           string `json:"claudeCodeApiKey,omitempty"`
-	ClaudeCodeAPIKeyConfigured bool   `json:"claudeCodeApiKeyConfigured,omitempty"`
-	ClaudeCodeBaseURL          string `json:"claudeCodeBaseUrl,omitempty"`
-=======
 	AssistantDefaults          AssistantDefaults `json:"-"`
+	KimiAPIKey                 string            `gorm:"column:kimi_api_key"`
+	DeepSeekAPIKey             string            `gorm:"column:deepseek_api_key"`
 	CodexAPIKey                string            `json:"codexApiKey,omitempty"`
 	CodexAPIKeyConfigured      bool              `json:"codexApiKeyConfigured,omitempty"`
 	CodexBaseURL               string            `json:"codexBaseUrl,omitempty"`
@@ -26,7 +18,6 @@ type User struct {
 	ClaudeCodeAPIKeyConfigured bool              `json:"claudeCodeApiKeyConfigured,omitempty"`
 	ClaudeCodeAuthMode         string            `json:"claudeCodeAuthMode,omitempty"`
 	ClaudeCodeBaseURL          string            `json:"claudeCodeBaseUrl,omitempty"`
->>>>>>> v0.4.5
 	// CodexModels and ClaudeCodeModels are the model catalogs AI 对话 offers
 	// for that CLI, in display order. Empty follows the CLI's built-in models
 	// on the official endpoint, or the models the Base URL publishes.

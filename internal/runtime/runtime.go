@@ -62,8 +62,9 @@ type RunCredentials struct {
 	CodeBuddy  CodeBuddyCredential
 	Codex      ProviderCredential
 	ClaudeCode ProviderCredential
-	AgentCLI   map[string]ProviderCredential
-	GitSSHKeys map[string]string `json:"-"`
+	AgentCLI             map[string]ProviderCredential
+	SharedAgentCLIModels map[string][]string
+	GitSSHKeys           map[string]string `json:"-"`
 	// GitSSHHostKeys maps "host:port" to the requester's private key for a
 	// conversation workspace. It travels to the execution machine on the
 	// authenticated control connection only, in the start request of the CLI.
@@ -91,6 +92,9 @@ type ProviderCredential struct {
 	// Models is the user's saved model catalog, including the metadata used
 	// to resolve Cursor model families and Codex context window overrides.
 	Models []domain.CLIModel
+	// Shared marks a platform-owned fallback credential. The engine enforces
+	// the shared model allow-list for these credentials.
+	Shared bool
 }
 
 type InvocationOptions struct {

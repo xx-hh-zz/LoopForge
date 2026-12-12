@@ -313,12 +313,18 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 			if !selected {
 				return stored, "", fmt.Sprintf("平台共享 %s Key 未开放模型 %s", assistantEngineLabel(cli), strings.TrimPrefix(model, engine+":"))
 			}
-			stored.AgentCLICredentials = map[string]domain.AgentCLICredential{}
+			models := make([]domain.CLIModel, 0, len(shared.Models))
+			for _, m := range shared.Models {
+				models = append(models, domain.CLIModel{ID: m, Name: m})
+			}
+			if stored.AgentCLICredentials == nil {
+				stored.AgentCLICredentials = map[string]domain.AgentCLICredential{}
+			}
 			stored.AgentCLICredentials[cli] = domain.AgentCLICredential{
 				APIKey: shared.APIKey, BaseURL: shared.InternetEnvironment,
-				Protocol: runtime.AgentCLIProtocolChat, Models: shared.Models,
+				Protocol: runtime.AgentCLIProtocolChat, Models: models,
 			}
-			return stored, engine + ":" + admitted, nil
+			return stored, engine + ":" + admitted, ""
 		}
 		return stored, engine + ":" + id, ""
 	}

@@ -930,6 +930,10 @@ func (s *Server) bootstrap(c *gin.Context) {
 	if len(sharedModels) > 0 {
 		sponsoredModel = sharedModels[0]
 	}
+	sharedKimiKey := gin.H{"configured": false, "models": []string{}}
+	if shared, ok := s.repo.SharedKeyByProvider("kimi"); ok {
+		sharedKimiKey = gin.H{"configured": true, "models": shared.Models}
+	}
 	lang := locale.Request(c.Request)
 	c.JSON(200, map[string]any{
 		"businessDomains": businessDomains, "projects": domain.PublicProjects(projects), "repositories": domain.PublicRepositories(repositories),
@@ -944,6 +948,7 @@ func (s *Server) bootstrap(c *gin.Context) {
 		// (sponsoredModel is the default).
 		"sponsoredModel":    sponsoredModel,
 		"sponsoredModels":   sharedModels,
+		"sharedKimiKey":     sharedKimiKey,
 		"assistantDefaults": assistantDefaults,
 		"gongfengHost":      config.GongfengHost(),
 	})

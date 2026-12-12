@@ -468,4 +468,8 @@ func writeCodexThread(root, sessionID, threadID string) error {
 	return os.WriteFile(codexThreadsPath(root), data, 0o600)
 }
 
+<<<<<<< HEAD
 var errAssistantEngineUnsupported = errors.New("该调用不支持所选执行引擎")
+=======
+var errAssistantEngineUnsupported = errors.New("此调用未启用 CLI 会话或单次模型调用模式")
+>>>>>>> fix/kimi-merge-clean

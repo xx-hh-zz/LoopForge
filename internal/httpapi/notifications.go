@@ -6,7 +6,6 @@ import (
 	"agentflow/internal/locale"
 	"agentflow/internal/notification"
 	"agentflow/internal/repo"
-	"agentflow/internal/runtime"
 	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
@@ -212,6 +211,7 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		if req.TenantKey != nil {
 			corp = strings.TrimSpace(*req.TenantKey)
 		}
+<<<<<<< HEAD
 		engine, modelID := assistantModelEngine(model)
 		valid := false
 		switch engine {
@@ -225,6 +225,44 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		}
 		if !valid {
 			c.JSON(400, gin.H{"error": "请选择有效的 CodeBuddy 模型，或共享 Kimi Key 允许的 Kimi Code 模型"})
+=======
+		switch {
+		case corp == "" && old == nil:
+			c.JSON(400, gin.H{"error": "请填写钉钉企业 CorpId", "code": "tenant_required"})
+			return
+		case len(corp) > 191 || strings.ContainsAny(corp, " \t\r\n"):
+			c.JSON(400, gin.H{"error": "钉钉企业 CorpId 格式无效"})
+			return
+		case corp != "" && old != nil && old.TenantState == domain.BotTenantLocked && corp != old.TenantKey:
+			c.JSON(400, gin.H{"error": "企业已确认，更换企业请新建配置", "code": "immutable_field"})
+			return
+		case corp != "":
+			bot.TenantExpected = corp
+			if user, ok := h.requestUser(c.Request, true); ok && user != nil {
+				bot.TenantExpectedBy = user.ID
+			}
+		}
+		if req.CardTemplateID != nil {
+			tpl := strings.TrimSpace(*req.CardTemplateID)
+			if len(tpl) > 128 || strings.ContainsAny(tpl, " \t\r\n/?#") {
+				c.JSON(400, gin.H{"error": "钉钉互动卡片模板 ID 格式无效"})
+				return
+			}
+			bot.CardTemplateID = tpl
+		}
+	}
+	if req.Model != nil {
+		model, err := normalizeFeatureModel(*req.Model)
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+		// Preserve validation on the legacy, unqualified CodeBuddy field.
+		// Explicit CLI IDs are checked by their own model service at runtime.
+		if !assistantModelHasEnginePrefix(model) && !codeBuddyIsDefaultModel(model) &&
+			(old == nil || old.Model != model) && !assistantCatalogLists(assistantKnownCatalog(), model) {
+			c.JSON(400, gin.H{"error": errFeatureModel.Error()})
+>>>>>>> fix/kimi-merge-clean
 			return
 		}
 		bot.Model = model

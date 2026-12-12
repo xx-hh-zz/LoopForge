@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+<<<<<<< HEAD
+=======
+	"encoding/json"
+>>>>>>> fix/kimi-merge-clean
 	"io"
 	"os"
 	"path/filepath"
@@ -181,13 +185,7 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 	// are independent processes that each receive it.
 	inline := !agentCLINativeSystemPrompt(kind) && !(o.Chat && kind == AgentCLIKimi)
 	if inline && !(o.Chat && resume != "") {
-		systemFile := o.SystemPromptFile
-		if o.Chat && kind == AgentCLIDeepSeek {
-			// The complete chat task travels over stdin, so neither history nor
-			// system instructions need an argv-size workaround or a file read.
-			systemFile = ""
-		}
-		prompt = AgentCLITaskPrompt(o.SystemPrompt, systemFile, prompt)
+		prompt = AgentCLITaskPrompt(o.SystemPrompt, o.SystemPromptFile, prompt)
 	}
 	promptArgs, stdin, err := agentCLIPromptInput(kind, prompt, input, o.CursorACP)
 	if err != nil {
@@ -195,7 +193,11 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 	}
 	extra := append([]string{}, o.Extra...)
 	var argv []string
+<<<<<<< HEAD
 	var stdin io.Reader
+=======
+	acp := input != nil && input.ACPPrompt != nil
+>>>>>>> fix/kimi-merge-clean
 	readOnly := o.Chat && !o.Workspace
 	options := AgentCLIOptions{Model: model, Effort: effort, ReadOnly: readOnly}
 	if input != nil {
@@ -265,12 +267,6 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 		argv = append(append(argv, extra...), promptArgs...)
 	case AgentCLIKimi:
 		argv = []string{binary, "--output-format", "stream-json"}
-		if model != "" {
-			// Keep the model explicit on every invocation. The platform also
-			// writes config.toml, but Kimi must not depend on discovering that
-			// file through HOME/KIMI_CODE_HOME in a fresh sandbox.
-			argv = append(argv, "--model", model)
-		}
 		if resume != "" {
 			argv = append(argv, "-S", resume)
 		}
@@ -322,6 +318,7 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 		if resume != "" {
 			argv = append(argv, "--session-id", resume)
 		}
+<<<<<<< HEAD
 		argv = append(argv, extra...)
 		if o.Chat {
 			// Headless dsh reads the task verbatim from stdin when no positional
@@ -331,6 +328,9 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 		} else {
 			argv = append(argv, prompt)
 		}
+=======
+		argv = append(append(argv, extra...), promptArgs...)
+>>>>>>> fix/kimi-merge-clean
 	case AgentCLIZCode:
 		disallowed := zcodeSOPDisallowedTools
 		if readOnly {
@@ -346,7 +346,60 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 		}
 		argv = append(argv, extra...)
 	}
+<<<<<<< HEAD
 	return CommandSpec{Argv: argv, Provider: kind, AgentCLI: options, Stdin: stdin}
+=======
+	return CommandSpec{Argv: argv, Stdin: stdin, Provider: kind, AgentCLI: options}, nil
+}
+
+func agentCLIPromptInput(kind, prompt string, input *AgentCLIConversationInput, cursorACP bool) ([]string, io.Reader, error) {
+	long := !PromptFitsArgv(len(prompt))
+	if kind == AgentCLICursor && input != nil && (long || cursorACP) {
+		input.ACPPrompt = &prompt
+		return []string{"acp"}, nil, nil
+	}
+	if long {
+		switch kind {
+		case AgentCLIOpenCode, AgentCLIPi, AgentCLIDeepSeek:
+			return nil, strings.NewReader(prompt), nil
+		case AgentCLIAntigravity:
+			if input != nil {
+				message, _ := json.Marshal(map[string]any{
+					"event": "user", "message": map[string]string{"content": prompt},
+				})
+				return []string{"--input-format", "stream-json"}, bytes.NewReader(append(message, '\n')), nil
+			}
+		case AgentCLIZCode:
+			if input != nil {
+				// ZCode previews files above its per-file token budget.
+				if err := input.stageText(prompt, 16<<10); err != nil {
+					return nil, nil, err
+				}
+				args := []string{"--prompt", "The text attachments contain the user request in order. Respond to the full request."}
+				for _, path := range input.paths {
+					args = append(args, "--attach", path)
+				}
+				return args, nil, nil
+			}
+		case AgentCLIKimi:
+			if input != nil {
+				if err := input.stageText(prompt, len(prompt)); err != nil {
+					return nil, nil, err
+				}
+				input.promptFile = input.paths[0]
+				return []string{"-p", "The <user_request> block contains the original user request. Respond to it."}, nil, nil
+			}
+		}
+	}
+	switch kind {
+	case AgentCLIAntigravity, AgentCLIKimi:
+		return []string{"-p", prompt}, nil, nil
+	case AgentCLIZCode:
+		return []string{"--prompt", prompt}, nil, nil
+	default:
+		return []string{prompt}, nil, nil
+	}
+>>>>>>> fix/kimi-merge-clean
 }
 
 // AgyModelEfforts returns the separate effort choices for Gemini API models.

@@ -34,18 +34,7 @@ const (
 
 // assistantCLIEngines are the CLIs other than CodeBuddy, in switch order.
 func assistantCLIEngines() []string {
-	// return append([]string{assistantEngineCodex, assistantEngineClaude, "kimi"}, runtime.AgentCLIKinds...)
-	engines := append([]string{assistantEngineCodex, assistantEngineClaude, "kimi"}, runtime.AgentCLIKinds...)
-	seen := make(map[string]bool, len(engines))
-	unique := engines[:0]
-	for _, engine := range engines {
-		if seen[engine] {
-			continue
-		}
-		seen[engine] = true
-		unique = append(unique, engine)
-	}
-	return unique
+	return append([]string{assistantEngineCodex, assistantEngineClaude}, runtime.AgentCLIKinds...)
 }
 
 func assistantModelEngine(id string) (engine, model string) {
@@ -98,7 +87,6 @@ func assistantEngineOptions(user domain.User, sponsored bool) []assistantEngineO
 	out := make([]assistantEngineOption, 0, len(engines))
 	for _, engine := range engines {
 		key, _ := assistantEngineCredential(user, engine)
-
 		out = append(out, assistantEngineOption{
 			ID:         engine,
 			Name:       assistantEngineLabel(engine),
@@ -118,10 +106,6 @@ func assistantEngineLabel(engine string) string {
 		return "Claude Code"
 	case assistantEngineCodeBuddy, "":
 		return "CodeBuddy"
-	case "deepseek", "dsh":
-		return "DeepSeek"
-	case "kimi":
-		return "Kimi"
 	}
 	return runtime.AgentCLILabel(engine)
 }
@@ -139,42 +123,7 @@ func assistantEngineCredential(user domain.User, engine string) (apiKey, baseURL
 	if runtime.IsAgentCLI(engine) && engine != runtime.AgentCLICursor {
 		baseURL = strings.TrimSpace(cred.BaseURL)
 	}
-
-	lowerEngine := strings.ToLower(engine)
-	if strings.Contains(lowerEngine, "kimi") || strings.Contains(lowerEngine, "moonshot") {
-		return strings.TrimSpace(cred.APIKey), strings.TrimSpace(cred.BaseURL)
-	}
-	if strings.Contains(lowerEngine, "deepseek") {
-		return strings.TrimSpace(cred.APIKey), strings.TrimSpace(cred.BaseURL)
-	}
-
 	return strings.TrimSpace(cred.APIKey), baseURL
-}
-
-// addSharedAgentCLIKeys makes platform keys available to chat model discovery
-// and execution. A user's personal key always takes precedence.
-func (h *assistantHandlers) addSharedAgentCLIKeys(user domain.User) domain.User {
-	if user.AgentCLICredentials == nil {
-		user.AgentCLICredentials = map[string]domain.AgentCLICredential{}
-	}
-	for provider, cli := range map[string]string{"kimi": runtime.AgentCLIKimi, "deepseek": runtime.AgentCLIDeepSeek} {
-		if key, _ := assistantEngineCredential(user, cli); key != "" {
-			continue
-		}
-		shared, ok := h.repo.SharedKeyByProvider(provider)
-		if !ok {
-			continue
-		}
-		models := make([]domain.CLIModel, 0, len(shared.Models))
-		for _, id := range shared.Models {
-			models = append(models, domain.CLIModel{ID: id, Name: id})
-		}
-		user.AgentCLICredentials[cli] = domain.AgentCLICredential{
-			APIKey: shared.APIKey, BaseURL: shared.InternetEnvironment,
-			Protocol: runtime.AgentCLIProtocolChat, Models: models,
-		}
-	}
-	return user
 }
 
 // assistantEngineProtocol is the API protocol an agent CLI speaks; "" for
@@ -241,6 +190,9 @@ func assistantValidEngineModel(model string) bool {
 // own reply, "" before the first one. Role replies (SpeakerAgentID) run on
 // their own executors and do not count. A turn that failed before producing
 // anything leaves no reply, so it does not pin the CLI.
+//
+// Replies saved before model prefixes carry the CLI on the session Executor
+// (legacyExecutor) instead. An unprefixed model is not itself proof of CodeBuddy.
 func assistantConversationEngine(messages []assistantMessage, legacyExecutor ...string) string {
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
@@ -292,7 +244,9 @@ func assistantLegacyExecutor(candidates ...string) string {
 	return ""
 }
 
-// assistantEngineSwitchRefusal keeps a conversation on one CLI.
+// assistantEngineSwitchRefusal keeps a conversation on one CLI. Its native
+// session holds tool calls and reasoning that no other CLI can resume, so a
+// switch would silently drop them; a new conversation is the only way.
 func assistantEngineSwitchRefusal(locked, model string) string {
 	engine, _ := assistantModelEngine(model)
 	if locked == "" || locked == engine {
@@ -305,19 +259,54 @@ func assistantEngineMissingKey(engine string) string {
 	return fmt.Sprintf("请先在个人配置中配置 %s API Key 后再使用 %s 模型", assistantEngineLabel(engine), assistantEngineLabel(engine))
 }
 
+<<<<<<< HEAD
+=======
+// addSharedAgentCLIKeys makes platform keys available to chat model discovery
+// and execution. A user's personal key always takes precedence.
+func (h *assistantHandlers) addSharedAgentCLIKeys(user domain.User) domain.User {
+	if user.AgentCLICredentials == nil {
+		user.AgentCLICredentials = map[string]domain.AgentCLICredential{}
+	}
+	for provider, cli := range map[string]string{"kimi": runtime.AgentCLIKimi, "deepseek": runtime.AgentCLIDeepSeek} {
+		if key, _ := assistantEngineCredential(user, cli); key != "" {
+			continue
+		}
+		shared, ok := h.repo.SharedKeyByProvider(provider)
+		if !ok {
+			continue
+		}
+		models := make([]domain.CLIModel, 0, len(shared.Models))
+		for _, id := range shared.Models {
+			models = append(models, domain.CLIModel{ID: id, Name: id})
+		}
+		user.AgentCLICredentials[cli] = domain.AgentCLICredential{
+			APIKey: shared.APIKey, BaseURL: shared.InternetEnvironment,
+			Protocol: runtime.AgentCLIProtocolChat, Models: models,
+		}
+	}
+	return user
+}
+
+// assistantTurnUser checks personal credentials or the chosen runner login.
+>>>>>>> fix/kimi-merge-clean
 func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, runnerLogin bool) (domain.User, string, string) {
 	engine, id := assistantModelEngine(model)
-	if !runnerLogin && (engine == "kimi" || engine == runtime.AgentCLIDeepSeek) {
-		provider := engine
-		cli := engine
-		if engine == runtime.AgentCLIDeepSeek {
-			provider = "deepseek"
+	if engine != assistantEngineCodeBuddy {
+		if id == "" {
+			id = assistantDefaultModel
 		}
-		apiKey, _ := assistantEngineCredential(stored, cli)
-		if apiKey == "" {
+		if !assistantValidEngineModel(id) {
+			return stored, "", "模型 ID 无效"
+		}
+		if key, _ := assistantEngineCredential(stored, engine); !runnerLogin && key == "" {
+			provider := engine
+			cli := engine
+			if engine == runtime.AgentCLIDeepSeek {
+				provider = "deepseek"
+			}
 			shared, found := h.repo.SharedKeyByProvider(provider)
 			if !found {
-				return stored, "", assistantEngineMissingKey(cli)
+				return stored, "", assistantEngineMissingKey(engine)
 			}
 			requested := model
 			if _, value, ok := strings.Cut(model, ":"); ok {
@@ -327,37 +316,34 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 			if !selected {
 				return stored, "", fmt.Sprintf("平台共享 %s Key 未开放模型 %s", assistantEngineLabel(cli), strings.TrimPrefix(model, engine+":"))
 			}
-			// Preserve the provider-qualified ID selected by the shared-key
-			// allow-list. Custom Kimi gateways may require IDs such as
-			// kimi-k3.1-pro even though the UI displays the short alias.
-			model = engine + ":" + admitted
+			models := make([]domain.CLIModel, 0, len(shared.Models))
+			for _, m := range shared.Models {
+				models = append(models, domain.CLIModel{ID: m, Name: m})
+			}
 			if stored.AgentCLICredentials == nil {
 				stored.AgentCLICredentials = map[string]domain.AgentCLICredential{}
 			}
 			stored.AgentCLICredentials[cli] = domain.AgentCLICredential{
-				APIKey: shared.APIKey,
-				BaseURL: shared.InternetEnvironment,
-				Protocol: runtime.AgentCLIProtocolChat,
+				APIKey: shared.APIKey, BaseURL: shared.InternetEnvironment,
+				Protocol: runtime.AgentCLIProtocolChat, Models: models,
 			}
-		}
-	}
-
-	if engine != assistantEngineCodeBuddy {
-		if id == "" {
-			id = assistantDefaultModel
-		}
-		if !assistantValidEngineModel(id) {
-			return stored, "", "模型 ID 无效"
-		}
-		if key, _ := assistantEngineCredential(stored, engine); !runnerLogin && key == "" {
-			return stored, "", assistantEngineMissingKey(engine)
+			return stored, engine + ":" + admitted, ""
 		}
 		return stored, engine + ":" + id, ""
 	}
-	
 	user, shared, ok := h.assistantChatUser(stored)
 	if !ok {
+<<<<<<< HEAD
 		return stored, "", "[engines.go]请先在个人配置中配置自己的 CodeBuddy API Key"
+=======
+		if assistantModelUnspecified(model) {
+			return stored, "", errFeatureCredentials.Error()
+		}
+		if !assistantModelHasEnginePrefix(model) {
+			return stored, "", "请指定执行器或使用带 CLI 前缀的模型 ID，例如 codex:<model> 或 claude-code:<model>"
+		}
+		return stored, "", assistantEngineMissingKey(engine)
+>>>>>>> fix/kimi-merge-clean
 	}
 	if len(shared) > 0 {
 		if codeBuddyIsDefaultModel(id) {
@@ -372,18 +358,14 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 	return user, model, ""
 }
 
+// assistantAllowedUserModel is assistantAllowedModel plus the caller's CLI
+// models. Any well-formed model ID is accepted for a configured CLI: the
+// gateway behind the Base URL decides what exists, and a discovery outage
+// must not silently move the conversation back to CodeBuddy.
 func assistantAllowedUserModel(id string, catalog assistantModelCatalog, user domain.User) string {
-	lower := strings.ToLower(id)
-	if strings.Contains(lower, "deepseek") || strings.Contains(lower, "kimi") || strings.Contains(lower, "codex") || strings.Contains(lower, "moonshot") {
-		return id
-	}
-
 	engine, model := assistantModelEngine(id)
 	if engine == assistantEngineCodeBuddy {
 		return assistantAllowedModel(model, catalog)
-	}
-	if strings.Contains(engine, "deepseek") || strings.Contains(engine, "kimi") {
-		return engine + ":" + model
 	}
 	if key, _ := assistantEngineCredential(user, engine); key == "" || !assistantValidEngineModel(model) {
 		return catalog.Default
@@ -533,7 +515,8 @@ const (
 )
 
 var (
-	assistantDiscoveryCache sync.Map
+	assistantDiscoveryCache sync.Map // sha256(engine, baseURL, key) -> assistantDiscoveryEntry
+	// assistantEngineDiscover is a variable so tests can stub the network.
 	assistantEngineDiscover = discoverAssistantEngineModels
 )
 
@@ -582,9 +565,10 @@ func cachedAssistantEngineDiscovery(ctx context.Context, engine, protocol, apiKe
 }
 
 var (
-	assistantCursorModelsCache    sync.Map
+	assistantCursorModelsCache    sync.Map // sha256(key) -> assistantDiscoveryEntry
 	assistantCursorModelsInflight sync.Map
-	assistantCursorModels         = cursorAgentModels
+	// assistantCursorModels is a variable so tests can stub cursor-agent.
+	assistantCursorModels = cursorAgentModels
 )
 
 // cachedCursorModels lists the models the key's Cursor plan offers. The CLI
@@ -660,7 +644,29 @@ func cursorCatalogEqual(a, b []domain.CLIModel) bool {
 	})
 }
 
+<<<<<<< HEAD
 func discoverAssistantEngineModels(ctx context.Context, anthropic bool, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+=======
+// discoverAssistantEngineModels reads the OpenAI-style model list behind a
+// Base URL: {base}/models for OpenAI-style Base URLs (which already end in
+// /v1) and {base}/v1/models for Anthropic ones. Gateways answer both with
+// {"data":[{"id":…,"display_name"|"name":…}]}.
+func discoverAssistantEngineModels(ctx context.Context, engine string, anthropic bool, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+	var authMode string
+	if engine == assistantEngineClaude {
+		apiKey, authMode = domain.SplitClaudeCodeCredential(apiKey)
+		if authMode == domain.ClaudeCodeAuthBearer && apiKey == "" {
+			return nil, domain.ErrInvalidClaudeCodeBearerCredential
+		}
+	}
+	return discoverAssistantEngineModelsWithClient(ctx, http.DefaultClient, anthropic, authMode, apiKey, baseURL)
+}
+
+func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.Client, anthropic bool, authMode, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+>>>>>>> fix/kimi-merge-clean
 	endpoint := strings.TrimRight(baseURL, "/")
 	if anthropic {
 		if strings.HasSuffix(endpoint, "/v1") {
@@ -757,6 +763,37 @@ func discoverAssistantEngineModels(ctx context.Context, anthropic bool, apiKey, 
 	return nil, lastErr
 }
 
+<<<<<<< HEAD
+=======
+func discoverApprovalReviewAPIModels(ctx context.Context, protocol, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+	baseURL = strings.TrimSpace(baseURL)
+	client := approvalHTTPClientFactory(10 * time.Second)
+	switch protocol {
+	case runtime.AgentCLIProtocolMessages:
+		if baseURL == "" {
+			baseURL = assistantAnthropicAPIBase
+		}
+		return discoverAssistantEngineModelsWithClient(ctx, client, true, "", apiKey, baseURL)
+	case runtime.AgentCLIProtocolChat, runtime.AgentCLIProtocolResponses:
+		if baseURL == "" {
+			baseURL = "https://api.openai.com/v1"
+		}
+		return discoverAssistantEngineModelsWithClient(ctx, client, false, "", apiKey, baseURL)
+	case runtime.AgentCLIProtocolGemini:
+		if baseURL == "" {
+			baseURL = "https://generativelanguage.googleapis.com"
+		}
+		return discoverGeminiModelsWithClient(ctx, client, apiKey, baseURL)
+	default:
+		return nil, fmt.Errorf("不支持的接口协议：%s", protocol)
+	}
+}
+
+// assistantEngineState records which CLI holds a personal conversation's
+// native transcript. A turn on another CLI cannot resume it: it starts a new
+// CLI session from the full transcript, so switching back never continues a
+// transcript that misses the turns in between.
+>>>>>>> fix/kimi-merge-clean
 type assistantEngineState struct {
 	// Edited history starts a new journal once; errors resume that revision.
 	HistoryRevision         int    `json:"historyRevision,omitempty"`
@@ -786,6 +823,65 @@ func writeAssistantEngineState(root string, state assistantEngineState) error {
 	return os.WriteFile(filepath.Join(root, "engine.json"), data, 0o600)
 }
 
+<<<<<<< HEAD
+=======
+// assistantChatRequestModel keeps an existing conversation's model when
+// omitted, or chooses a personal CLI for a new conversation with no selection.
+func (h *assistantHandlers) assistantChatRequestModel(req assistantRequest, saved domain.AssistantSession, user domain.User) string {
+	req.Model = strings.TrimSpace(req.Model)
+	if strings.TrimSpace(req.Executor) != "" {
+		if req.Executor == assistantEngineCodeBuddy && !assistantModelHasEnginePrefix(req.Model) {
+			return assistantEngineCodeBuddy + ":" + strings.TrimSpace(req.Model)
+		}
+		return assistantRequestModel(req.Executor, req.Model)
+	}
+	if assistantModelHasEnginePrefix(req.Model) {
+		return req.Model
+	}
+	if saved.Model != "" || saved.Executor != "" {
+		if assistantModelUnspecified(req.Model) {
+			return assistantRequestModel(saved.Executor, saved.Model)
+		}
+		engine, _ := assistantModelEngine(saved.Model)
+		return assistantRequestModel(firstNonEmpty(saved.Executor, engine), req.Model)
+	}
+	if assistantModelUnspecified(req.Model) {
+		if preferred := personalDefaultModel(user); preferred != "" {
+			return preferred
+		}
+	}
+	if _, shared, available := h.assistantChatUser(user); available {
+		if len(shared) == 0 || assistantModelUnspecified(req.Model) || slices.Contains(shared, req.Model) {
+			return req.Model
+		}
+	}
+	if assistantModelUnspecified(req.Model) {
+		model, _ := resolveFeatureModel(user, "")
+		return model
+	}
+	// With no legacy CodeBuddy credential, a new chat can use a bare ID
+	// explicitly saved for one CLI. Ambiguous selections need a prefix.
+	var matched string
+	for _, engine := range assistantCLIEngines() {
+		if key, _ := assistantEngineCredential(user, engine); key == "" {
+			continue
+		}
+		for _, entry := range assistantSavedModels(user, engine) {
+			if entry.ID == req.Model {
+				if matched != "" {
+					return req.Model
+				}
+				matched = engine
+				break
+			}
+		}
+	}
+	return assistantRequestModel(matched, req.Model)
+}
+
+// assistantRequestModel maps a legacy executor field onto the model prefix
+// the conversation engines use. A model that already names its CLI is kept.
+>>>>>>> fix/kimi-merge-clean
 func assistantRequestModel(executor, model string) string {
 	model = strings.TrimSpace(model)
 	if assistantModelHasEnginePrefix(model) {

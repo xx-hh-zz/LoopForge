@@ -195,8 +195,18 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 	if err != nil {
 		return "", err
 	}
-	if err := s.syncConversationFiles(ctx); err != nil {
-		return "", err
+	command = prepareOpenCodeCommand(command, func() string { return s.openCodeVersion(ctx, command, cliPath) })
+	if relay := command.gitSSHRelay; relay != nil {
+		stop, err := s.startGitSSHRelay(ctx, relay)
+		if err != nil {
+			if !relay.optional || ctx.Err() != nil {
+				return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
+			}
+			command.environment = mergeEnvironmentMaps(command.environment)
+			workspaceGitSSHUnavailable(command.environment, err)
+		} else {
+			defer stop()
+		}
 	}
 	args := []string{"exec"}
 	if command.Stdin != nil || isManagedClaude(command) {
@@ -236,12 +246,7 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 			defer cancel()
 			stopArgs := append(append(append([]string{"exec"}, toolchain...), s.name), dockerConversationStopArgv(processFile)...)
 			if stopErr := exec.CommandContext(stopCtx, "docker", stopArgs...).Run(); stopErr != nil {
-				// Cleanup happens after the command returns and may race with
-				// container/workspace teardown. Do not turn a successful CLI run
-				// into a failed run solely because its supervisor disappeared.
-				if err != nil {
-					err = errors.Join(err, fmt.Errorf("停止 CLI 子进程失败: %w", stopErr))
-				}
+				err = errors.Join(err, fmt.Errorf("停止 CLI 子进程失败: %w", stopErr))
 			}
 		}()
 	}
@@ -254,45 +259,127 @@ func (s *dockerSandbox) execOnce(ctx context.Context, command CommandSpec, sink 
 	return runCommand(cmd, sink, command)
 }
 
-// syncConversationFiles copies files generated after the Docker container was
-// created. Directory bind mounts can retain an older inode on cluster Docker
-// runtimes, so Kimi's dynamic agent and approval files must be copied into the
-// live container immediately before starting the CLI. This also repairs
-// single-file mounts that Docker created as directories when their source file
-// did not exist yet.
-func (s *dockerSandbox) syncConversationFiles(ctx context.Context) error {
-	root := strings.TrimSpace(s.requirements.ConversationRoot)
-	if root == "" {
-		return nil
+// execNetworkIsolated runs a single command (such as an evolution-replay
+// verification gate) inside an ephemeral `--network none` Docker container
+// sharing only the run workspace, without cutting off the main Agent container's
+// model API network connectivity.
+func (s *dockerSandbox) execNetworkIsolated(ctx context.Context, command CommandSpec, sink EventSink) (string, error) {
+	if s.profile.Privileged {
+		return "", fmt.Errorf("%w: 特权 Docker 沙箱不允许执行网络隔离门禁命令", errProcessNotStarted)
 	}
-	for _, name := range []string{"home/kimi-agent.md", "home/native-approval.py", "home/.kimi-code/config.toml"} {
-		source := filepath.Join(root, filepath.FromSlash(name))
-		if _, err := os.Stat(source); os.IsNotExist(err) {
+	command, err := projectCommandEnvironment(ctx, command, s.profile.Environment)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
+	}
+	workspace, err := filepath.Abs(s.workspace)
+	if err != nil {
+		return "", fmt.Errorf("%w: sandbox workspace: %w", errProcessNotStarted, err)
+	}
+	image := strings.TrimSpace(s.builtImage)
+	var release func()
+	if image == "" {
+		image, release, err = s.imageCache.acquire(ctx, workspace, s.dockerfile)
+	} else {
+		release, err = s.imageCache.retain(ctx, image)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
+	}
+	defer release()
+	userSpec := ""
+	if os.Geteuid() != 0 {
+		configured, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Config.User}}", image).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("%w: inspect sandbox image user: %w: %s", errProcessNotStarted, err, strings.TrimSpace(string(configured)))
+		}
+		user, _, _ := strings.Cut(strings.TrimSpace(string(configured)), ":")
+		if user == "" || user == "root" || user == "0" {
+			userSpec = fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid())
+		}
+	}
+	skipStorage := false
+	if s.limits.storageBytes != 0 {
+		// Reuse the parent workspace's actual policy, including a storage-driver
+		// fallback already recorded when its container was created.
+		metadata, inspectErr := inspectDockerWorkspace(ctx, s.name)
+		if inspectErr != nil {
+			return "", fmt.Errorf("%w: %w", errProcessNotStarted, inspectErr)
+		}
+		if metadata != nil {
+			skipStorage = metadata.limitsLabel == s.limits.labelValue(true)
+		} else if skipStorage, err = s.limits.skipStorageQuota(ctx); err != nil {
+			return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
+		}
+	}
+	gateName := dockerGateContainerName(s.id)
+	args := dockerNetworkIsolatedRunArgs(gateName, workspace, image, s.profile, s.limits, skipStorage, userSpec, command)
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stdin = command.Stdin
+	out, runErr := runCommand(cmd, sink, command)
+	if ctx.Err() != nil && gateName != "" {
+		_ = exec.Command("docker", "rm", "-f", gateName).Run()
+	}
+	return out, runErr
+}
+
+func dockerGateContainerName(sandboxID string) string {
+	base := safeID(sandboxID)
+	if base == "" {
+		base = "run"
+	}
+	return fmt.Sprintf("%sgate-%s-%d", dockerSandboxPrefix, base, time.Now().UTC().UnixNano()%1_000_000)
+}
+
+func dockerNetworkIsolatedRunArgs(
+	containerName, workspace, image string,
+	profile domain.SandboxProfile,
+	limits dockerSandboxLimits,
+	skipStorage bool,
+	userSpec string,
+	command CommandSpec,
+) []string {
+	args := []string{
+		"run", "--rm", "--init",
+	}
+	if strings.TrimSpace(containerName) != "" {
+		args = append(args, "--name", strings.TrimSpace(containerName))
+	}
+	args = append(args,
+		"--label", "agentflow.managed=true",
+		"--network", "none",
+		"--cap-drop=ALL",
+		"--security-opt", "no-new-privileges",
+		"-v", workspace+":/workspace",
+	)
+	args = append(args, limits.createArgs(skipStorage)...)
+	if strings.TrimSpace(userSpec) != "" {
+		args = append(args, "--user", userSpec)
+	}
+	if profile.ReadOnlyRootFS {
+		args = append(args, "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m")
+	}
+	if command.Stdin != nil {
+		args = append(args, "-i")
+	}
+	for _, envLine := range appendEnvironment(nil, profile.Environment, command.environment) {
+		name, _, _ := strings.Cut(envLine, "=")
+		if _, secret := command.projectCredentialEnv[name]; secret {
 			continue
-		} else if err != nil {
-			return fmt.Errorf("inspect conversation file %s: %w", source, err)
 		}
-		destination := filepath.Join(root, filepath.FromSlash(name))
-		parent := filepath.Dir(destination)
-		if output, err := exec.CommandContext(ctx, "docker", "exec", s.name, "mkdir", "-p", parent).CombinedOutput(); err != nil {
-			return fmt.Errorf("prepare conversation file directory %s: %w: %s", name, err, strings.TrimSpace(string(output)))
-		}
-		if name == "home/.kimi-code/config.toml" {
-			if output, err := exec.CommandContext(ctx, "docker", "exec", s.name, "rm", "-rf", "--", destination).CombinedOutput(); err != nil {
-				return fmt.Errorf("prepare Kimi config %s: %w: %s", name, err, strings.TrimSpace(string(output)))
-			}
-		}
-		if output, err := exec.CommandContext(ctx, "docker", "cp", source, s.name+":"+destination).CombinedOutput(); err != nil {
-			// The Kimi config is generated lazily and may disappear between the
-			// host stat above and docker cp during a retry. It is optional here;
-			// do not turn that race into a failed conversation.
-			if name == "home/.kimi-code/config.toml" && strings.Contains(strings.ToLower(string(output)), "no such file") {
-				continue
-			}
-			return fmt.Errorf("同步对话文件 %s: %w: %s", name, err, strings.TrimSpace(string(output)))
-		}
+		args = append(args, "-e", envLine)
 	}
-	return nil
+	argv := dockerWorkspaceExecArgv(command.Argv)
+	args = append(args, "--entrypoint", argv[0], image)
+	args = append(args, argv[1:]...)
+	return args
+}
+
+func dockerProcessArgv(command CommandSpec) []string {
+	if command.WorkingDir == "" {
+		return dockerWorkspaceExecArgv(command.Argv)
+	}
+	return append([]string{"sh", "-lc", dockerMCPCallLaunch + dockerCLISharedPathSetup +
+		`cd "$1" && shift && exec "$@"`, "conversation", command.WorkingDir}, dropShellLoginFlag(command.Argv)...)
 }
 
 // dockerWorkspaceExecArgv runs argv inside /workspace without docker exec -w.
@@ -956,12 +1043,9 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 		}
 	}
 	network := strings.TrimSpace(os.Getenv("AGENTFLOW_DOCKER_NETWORK"))
-	// SOP workspaces use the per-session gateway for Git credentials and
-	// other host-side agent tools too. The worker is a sibling container, so
-	// host.docker.internal must resolve for every Docker sandbox, not only
-	// conversation workspaces and Codex login-relay tasks.
-	args = append(args, "--add-host", "host.docker.internal:host-gateway")
-	if s.requirements.ConversationRoot != "" || s.requirements.RunnerLoginRelay {
+	if s.profile.NetworkDisabled {
+		network = "none"
+	} else if s.requirements.ConversationRoot != "" || s.requirements.RunnerLoginRelay {
 		_, relayNetwork, err := conversationDockerAccess(ctx)
 		if err != nil {
 			return err
@@ -969,40 +1053,13 @@ func (s *dockerSandbox) start(ctx context.Context, mode dockerStartMode) error {
 		if relayNetwork != "" {
 			network = relayNetwork
 		}
+		args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	}
 	if network != "" {
 		args = append(args, "--network", network)
 	}
 	if root := s.requirements.ConversationRoot; root != "" {
-		// Do not bind the whole conversation root read-only and then mount
-		// writable children below it. Docker/runc on some cluster nodes tries
-		// to create those child mountpoints in the read-only parent and fails
-		// with "mkdirat ... read-only file system". The root itself is only a
-		// namespace anchor; the children below are the paths the CLI needs.
-		args = append(args,
-			"-v", filepath.Join(root, "home")+":"+filepath.Join(root, "home"),
-			"-v", workspace+":"+filepath.Join(root, "ws"),
-		)
-		attachments := filepath.Join(root, "attachments")
-		if info, err := os.Stat(attachments); err == nil && info.IsDir() {
-			// Attachments are immutable inputs for the CLI. Mount this subtree
-			// explicitly because the conversation root is intentionally not
-			// mounted as a whole on cluster Docker/runc runtimes.
-			args = append(args, "-v", attachments+":"+attachments+":ro")
-		} else if err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("inspect conversation attachments %s: %w", attachments, err)
-		}
-		// These generated files live at the conversation root rather than
-		// under home/ws. Mount them individually; mounting the whole root and
-		// then mounting writable children breaks on some cluster runtimes.
-		for _, name := range []string{"native-approval.py", "kimi-agent.md", "kimi-system.md", "current-mcp.json", "current-settings.json"} {
-			file := filepath.Join(root, name)
-			if _, err := os.Stat(file); err == nil {
-				args = append(args, "-v", file+":"+file+":ro")
-			} else if !os.IsNotExist(err) {
-				return fmt.Errorf("inspect conversation asset %s: %w", file, err)
-			}
-		}
+		args = append(args, "-v", root+":"+root+":ro", "-v", filepath.Join(root, "home")+":"+filepath.Join(root, "home"), "-v", workspace+":"+filepath.Join(root, "ws"))
 		guards, err := conversationGuardMounts(root)
 		if err != nil {
 			return err

@@ -243,6 +243,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			}
 			repositories = []domain.RepositoryContext{repositoryRunContext(repoDef)}
 		}
+<<<<<<< HEAD
 		// Agent-based generic delivery SOPs are code-context workflows. Starting
 		// one without a repository creates a valid-looking run whose first
 		// requirement/design artifacts are necessarily speculative. Reject it
@@ -255,6 +256,31 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			return
 		}
 		v, err := h.engine.StartWithRepositoriesContext(req.WorkflowID, req.Input, repositories, domain.TelemetryContext{ProjectID: req.ProjectID, ResponsibleUserID: responsibleUserID})
+=======
+		executionContext.KnowledgeRefs = runKnowledgeRefs
+		if scopedWorkflow {
+			executionContext.SharedScheduleID, executionContext.SharedScheduleVersion = scope.Version.ID, scope.Version.Version
+		}
+		if preflight {
+			var check engine.SOPRunPreflight
+			var err error
+			if draft := req.Draft; draft != nil {
+				if !h.authorizePreflightDraft(c, draft, req.WorkflowID, req.ProjectID, workflow, workflowFound) {
+					return
+				}
+				check, err = h.engine.PreflightSOPDefinition(r.Context(), *draft, repositories, executionContext)
+			} else {
+				check, err = h.engine.PreflightSOPRun(r.Context(), req.WorkflowID, repositories, executionContext)
+			}
+			if err != nil {
+				check.Blocker = err.Error()
+			}
+			c.Header("Cache-Control", "private, no-store")
+			c.JSON(http.StatusOK, check)
+			return
+		}
+		v, err := h.engine.StartWithRepositories(r.Context(), req.WorkflowID, req.Input, repositories, executionContext)
+>>>>>>> fix/kimi-merge-clean
 		if err != nil {
 			if errors.Is(err, repo.ErrWorkspaceInUse) {
 				respond(c, HTTPError{http.StatusConflict, err.Error()})
@@ -268,6 +294,7 @@ func (h *runsHandlers) runs(c *gin.Context) {
 	}
 }
 
+<<<<<<< HEAD
 func workflowHasAgentNode(wf domain.WorkflowDefinition) bool {
 	for _, node := range wf.Nodes {
 		if strings.EqualFold(strings.TrimSpace(node.Type), "agent") {
@@ -275,6 +302,44 @@ func workflowHasAgentNode(wf domain.WorkflowDefinition) bool {
 		}
 	}
 	return false
+=======
+func (h *runsHandlers) authorizePreflightDraft(c *gin.Context, draft *domain.WorkflowDefinition, workflowID, projectID string, stored domain.WorkflowDefinition, exists bool) bool {
+	if workflowID == "" || draft.ID != workflowID || projectID == "" ||
+		(!stored.Generic && (draft.ProjectID != projectID || (exists && stored.ProjectID != projectID))) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择草稿所属项目后检查运行条件"})
+		return false
+	}
+	if stored.Generic && !h.isPlatformAdmin(c.Request) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "只有平台管理员可以检查内置模板的未保存草稿"})
+		return false
+	}
+	draft.Generic, draft.Shared = stored.Generic, stored.Shared
+	if draft.Generic {
+		draft.ProjectID = stored.ProjectID
+	}
+	draft.Status = "draft"
+	if exists {
+		draft.Status = stored.Status
+	}
+	if !draft.Generic {
+		if err := h.repo.ValidateWorkflowAgentScopes(*draft); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return false
+		}
+	}
+	if !draft.AutoSelectSandbox {
+		profile, found := h.repo.Sandbox(draft.SandboxProfileID)
+		if !found || !domain.CatalogVisible(profile.ProjectID, profile.Shared, projectID) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "所选运行沙箱在当前项目不可用，请重新选择"})
+			return false
+		}
+	}
+	if err := h.repo.ValidateWorkflowSharing(*draft); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return false
+	}
+	return true
+>>>>>>> fix/kimi-merge-clean
 }
 
 func (h *runsHandlers) run(c *gin.Context) {

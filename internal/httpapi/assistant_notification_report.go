@@ -4,7 +4,6 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
 	"agentflow/internal/notification"
-	"agentflow/internal/runtime"
 	"context"
 	"errors"
 	"path/filepath"
@@ -19,6 +18,7 @@ func (h *assistantHandlers) generateReport(ctx context.Context, run domain.Run, 
 	if !ok {
 		return domain.AINotificationContent{}, notification.ErrReportCredentials
 	}
+<<<<<<< HEAD
 	requestedModel := strings.TrimSpace(model)
 	if requestedModel == domain.DefaultNotificationReportModel {
 		requestedModel = ""
@@ -42,6 +42,10 @@ func (h *assistantHandlers) generateReport(ctx context.Context, run domain.Run, 
 			return domain.AINotificationContent{}, notification.ErrReportCredentials
 		}
 	default:
+=======
+	model, err := resolveFeatureModel(user, model)
+	if errors.Is(err, errFeatureModel) {
+>>>>>>> fix/kimi-merge-clean
 		return domain.AINotificationContent{}, notification.ErrReportModel
 	}
 	if err != nil {

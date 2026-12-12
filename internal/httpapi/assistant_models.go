@@ -239,11 +239,16 @@ func (h *assistantHandlers) models(c *gin.Context) {
 		}
 		c.Header("Cache-Control", "private, no-store")
 		var user domain.User
+<<<<<<< HEAD
 		if h.repo != nil {
+=======
+		if h.repo != nil && c.Query("builtin") != "1" {
+>>>>>>> fix/kimi-merge-clean
 			if current, signedIn := h.requestUser(c.Request, true); signedIn {
 				user, _ = h.repo.User(current.ID)
 			}
 		}
+<<<<<<< HEAD
 		_, kimiBaseURL := assistantEngineCredential(user, runtime.AgentCLIKimi)
 		catalog, ok := executorModelCatalogs(kimiBaseURL)[id]
 		if !ok {
@@ -289,6 +294,13 @@ func (h *assistantHandlers) models(c *gin.Context) {
 		}
 		if len(result.Models) > 0 {
 			result.Default = result.Models[0].ID
+=======
+		models, pending := assistantModelsForEngine(c.Request.Context(), user, engine, false)
+		key, baseURL := assistantEngineCredential(user, engine)
+		result := assistantModelCatalog{Models: models, CustomModel: key != "" && baseURL != "", CursorModelsPending: pending}
+		if len(models) > 0 {
+			result.Default = models[0].ID
+>>>>>>> fix/kimi-merge-clean
 		}
 		c.JSON(200, result)
 		return
@@ -332,6 +344,15 @@ func (h *assistantHandlers) models(c *gin.Context) {
 	}
 	if signedIn {
 		c.Header("Cache-Control", "private, no-store")
+<<<<<<< HEAD
+=======
+		if user.AssistantDefaults != (domain.AssistantDefaults{}) {
+			catalog.Preferences = &user.AssistantDefaults
+		}
+		if strings.TrimSpace(c.Query("refresh")) == "1" {
+			invalidateAssistantEngineDiscoveryCache(user)
+		}
+>>>>>>> fix/kimi-merge-clean
 		engineUser := user
 		if _, ok := h.repo.SharedKeyByProvider("kimi"); ok && strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
 			// Let schedule model discovery use the platform endpoint, then apply
@@ -339,6 +360,22 @@ func (h *assistantHandlers) models(c *gin.Context) {
 			engineUser = h.addSharedAgentCLIKeys(user)
 		}
 		catalog.Engines = assistantEngineOptions(engineUser, usingSharedKey)
+<<<<<<< HEAD
+=======
+		cloudPool := false
+		if h.engine != nil {
+			cloudPool, _ = h.engine.CloudPoolStatus()
+		}
+		if !cloudPool {
+			for i := range catalog.Engines {
+				option := &catalog.Engines[i]
+				if _, err := resolveAssistantEngineBin(option.ID); errors.Is(err, errAssistantCLIMissing) {
+					option.ServerMissing = true
+					option.ServerInstallable = runtime.OnDemandInstallable(option.ID)
+				}
+			}
+		}
+>>>>>>> fix/kimi-merge-clean
 		var runnerLogin map[string]bool
 		if !designer && c.Query("schedule") == "1" {
 			projectID := strings.TrimSpace(c.Query("projectId"))
@@ -352,15 +389,6 @@ func (h *assistantHandlers) models(c *gin.Context) {
 			}
 		}
 		models, pending := assistantEngineModels(c.Request.Context(), engineUser, runnerLogin)
-		// Users without their own Kimi credential borrow the platform key.
-		// The chat picker must expose only the database allow-list, even when
-		// the built-in CLI catalog or an old saved personal catalog has more.
-		if strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
-			if sharedKimi, ok := h.repo.SharedKeyByProvider("kimi"); ok {
-				models = filterAssistantEngineModels(models, runtime.AgentCLIKimi, sharedKimi.Models)
-				models = appendSharedKimiModels(models, sharedKimi.Models)
-			}
-		}
 		catalog.Models = append(catalog.Models, models...)
 		catalog.CursorModelsPending = pending
 		if designer {
@@ -371,6 +399,7 @@ func (h *assistantHandlers) models(c *gin.Context) {
 	c.JSON(200, catalog)
 }
 
+<<<<<<< HEAD
 func filterAssistantEngineModels(models []assistantModel, engine string, allowed []string) []assistantModel {
 	filtered := make([]assistantModel, 0, len(allowed))
 	for _, item := range models {
@@ -410,6 +439,21 @@ func appendSharedKimiModels(models []assistantModel, allowed []string) []assista
 		}
 	}
 	return models
+=======
+func personalCodeBuddyCatalog(ctx context.Context, user domain.User) assistantModelCatalog {
+	if strings.TrimSpace(user.CodeBuddyAPIKey) == "" {
+		return assistantModelCatalog{Default: assistantDefaultModel}
+	}
+	refreshOfficialCodeBuddyModels(ctx, user)
+	catalog := assistantChatCatalog(user.CodeBuddyInternetEnvironment, user.CodeBuddyAPIKey, nil)
+	if personal := codeBuddyPersonalModels(ctx, user); len(personal) > 0 {
+		catalog.Default = personal[0].ID
+		if listed := selectableCodeBuddyModels(personal); len(listed) > 0 {
+			catalog.Models = listed
+		}
+	}
+	return catalog
+>>>>>>> fix/kimi-merge-clean
 }
 
 // Keep the CLI default as an execution fallback and for older saved records.

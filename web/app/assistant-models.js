@@ -163,12 +163,9 @@
   function renderList(menu, selectedId, onPick) {
     renderOptions(menu, catalog.models || [], selectedId, onPick);
   }
-  // Requirement clarification, run evals and the SOP preview build run on
-  // CodeBuddy only, so their pickers list CodeBuddy models and never offer a
-  // "codex:…" id the server would have to refuse. Bot model selection has its
-  // own filter because it also supports the shared Kimi Code credential.
-  function codeBuddyModels() {
-    return (catalog.models || []).filter(m => (m.engine || 'codebuddy') === 'codebuddy');
+  function featurePickerHTML(modelName = '') {
+    return `<select class="select" data-feature-executor aria-label="选择执行器" disabled><option value="">执行器</option></select>
+      <select class="select" data-feature-model ${modelName ? 'name="' + modelName + '"' : ''} aria-label="选择模型" disabled><option value="">模型</option></select>`;
   }
   function qualifiedModel(engine, id) {
     return id.startsWith(engine + ':') ? id : engine + ':' + id;

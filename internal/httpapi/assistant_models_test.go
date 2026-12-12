@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+<<<<<<< HEAD
 	"reflect"
 	"strings"
 	"testing"
@@ -14,6 +15,15 @@ import (
 	"agentflow/internal/runtime"
 
 	"github.com/gin-gonic/gin"
+=======
+	"net/http/httptest"
+	"slices"
+	"testing"
+	"time"
+
+	"agentflow/internal/domain"
+	"agentflow/internal/repo"
+>>>>>>> fix/kimi-merge-clean
 )
 
 func TestAssistantModelPickerOmitsCodeBuddyCLIDefault(t *testing.T) {
@@ -45,6 +55,7 @@ func TestAssistantModelPickerOmitsCodeBuddyCLIDefault(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 func TestAssistantModelsUseSharedKimiDatabaseAllowList(t *testing.T) {
 	h, user := workbenchFixture(t)
 	user.AgentCLICredentials = map[string]domain.AgentCLICredential{
@@ -87,6 +98,148 @@ func TestAssistantModelsUseSharedKimiDatabaseAllowList(t *testing.T) {
 		len(providerCatalog.Models) != 2 || providerCatalog.Models[0].ID != "kimi-k3.1-pro" ||
 		providerCatalog.Models[1].ID != "kimi-k2.6" || strings.Contains(rec.Body.String(), "highspeed") {
 		t.Fatalf("shared Kimi provider catalog: %d %s", rec.Code, rec.Body.String())
+=======
+func TestScopedAssistantCatalogUsesPersonalModelsAndKeepsRunnerFallbackSeparate(t *testing.T) {
+	h, owner := workbenchFixture(t)
+	efforts := []string{"low"}
+	baseURL := "https://gateway.example/v1"
+	models := []domain.CLIModel{
+		{ID: "provider/second", Name: "My second model", ReasoningEfforts: &efforts},
+		{ID: "first"},
+	}
+	_, err := h.repo.UpdateUserCredentials(owner.ID, repo.UserCredentialUpdate{
+		AgentCLICredentials: map[string]repo.AgentCLICredentialUpdate{"opencode": {
+			APIKey: "fixture", BaseURL: &baseURL, Models: &models,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(user domain.User, query string) assistantModelCatalog {
+		t.Helper()
+		c, rec := workbenchContext(user, http.MethodGet, "/api/assistant/models?executor=opencode"+query, &bytes.Buffer{})
+		h.models(c)
+		var catalog assistantModelCatalog
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "private, no-store" || json.Unmarshal(rec.Body.Bytes(), &catalog) != nil {
+			t.Fatalf("scoped catalog: %d %s", rec.Code, rec.Body)
+		}
+		return catalog
+	}
+	catalog := get(owner, "")
+	if len(catalog.Models) != 2 || catalog.Default != "provider/second" || catalog.Models[0].Name != "My second model" ||
+		!slices.Equal(catalog.Models[0].Efforts, efforts) || catalog.Models[1].Name != "first" || !catalog.CustomModel {
+		t.Fatalf("saved order, names or efforts lost: %+v", catalog)
+	}
+	other := domain.User{LoginName: "other-catalog-user"}
+	if err := h.repo.PutUser(other); err != nil {
+		t.Fatal(err)
+	}
+	other, _ = h.repo.UserByLoginName(other.LoginName)
+	for _, isolated := range []assistantModelCatalog{get(other, ""), get(owner, "&builtin=1")} {
+		if len(isolated.Models) != 0 || isolated.CustomModel || isolated.Default != "" {
+			t.Fatalf("personal catalog in another credential context: %+v", isolated)
+		}
+	}
+}
+
+func TestEmptyGatewayDoesNotAdvertiseOfficialCodexModels(t *testing.T) {
+	h, owner := workbenchFixture(t)
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	if _, err := h.repo.UpdateUserCredentials(owner.ID, repo.UserCredentialUpdate{CodexAPIKey: "fixture", CodexBaseURL: &server.URL}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/assistant/models", "/api/assistant/models?executor=codex", "/api/executor-models"} {
+		c, rec := workbenchContext(owner, http.MethodGet, path, &bytes.Buffer{})
+		if path == "/api/executor-models" {
+			(&catalogHandlers{deps: h.deps}).executorModels(c)
+			var catalogs map[string]executorModelCatalog
+			if json.Unmarshal(rec.Body.Bytes(), &catalogs) != nil || !catalogs["codex"].Configured || len(catalogs["codex"].Models) != 0 {
+				t.Fatalf("role gateway catalog: %s", rec.Body)
+			}
+		} else {
+			h.models(c)
+			var catalog assistantModelCatalog
+			if json.Unmarshal(rec.Body.Bytes(), &catalog) != nil || slices.ContainsFunc(catalog.Models, func(m assistantModel) bool { return m.Engine == "codex" }) ||
+				(path == "/api/assistant/models?executor=codex" && !catalog.CustomModel) {
+				t.Fatalf("%s gateway catalog: %s", path, rec.Body)
+			}
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+	}
+}
+
+func TestCodeBuddyModelPickersUseOnlyTheCurrentAccount(t *testing.T) {
+	t.Setenv("AGENTFLOW_ASSISTANT_MODEL", "")
+	t.Setenv("AGENTFLOW_ASSISTANT_MODELS", "")
+	t.Setenv(assistantSponsorLoginEnv, "")
+	h, first := workbenchFixture(t)
+	if err := h.repo.PutUser(domain.User{LoginName: "second-account", CodeBuddyAPIKey: "second-key"}); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := h.repo.UserByLoginName("second-account")
+	stubCLIModelDiscovery(t)
+	discoverCLIModels = func(_ context.Context, environment, key string) []string {
+		switch key {
+		case first.CodeBuddyAPIKey:
+			return []string{"first-account-model"}
+		case second.CodeBuddyAPIKey:
+			return []string{"second-account-model"}
+		case "":
+			return []string{"public-model"}
+		default:
+			t.Fatalf("unexpected discovery account in environment %q", environment)
+			return nil
+		}
+	}
+	for _, user := range []domain.User{first, second, {}} {
+		refreshCLIModels(context.Background(), user.CodeBuddyInternetEnvironment, user.CodeBuddyAPIKey)
+	}
+
+	executors := &catalogHandlers{deps: h.deps}
+	for _, tc := range []struct {
+		name string
+		user domain.User
+		want string
+	}{
+		{"first", first, "first-account-model"},
+		{"second", second, "second-account-model"},
+		{"guest", domain.User{}, "public-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := workbenchContext(tc.user, http.MethodGet, "/api/assistant/models", &bytes.Buffer{})
+			var chat assistantModelCatalog
+			h.models(c)
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &chat) != nil {
+				t.Fatalf("chat models: %d %s", rec.Code, rec.Body)
+			}
+			var chatIDs []string
+			for _, model := range chat.Models {
+				if model.Engine == "" || model.Engine == assistantEngineCodeBuddy {
+					chatIDs = append(chatIDs, model.ID)
+				}
+			}
+			if !slices.Equal(chatIDs, []string{tc.want}) {
+				t.Errorf("chat models = %v, want only %q", chatIDs, tc.want)
+			}
+
+			c, rec = workbenchContext(tc.user, http.MethodGet, "/api/executor-models", &bytes.Buffer{})
+			var catalog map[string]executorModelCatalog
+			executors.executorModels(c)
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &catalog) != nil {
+				t.Fatalf("executor models: %d %s", rec.Code, rec.Body)
+			}
+			var executorIDs []string
+			for _, model := range catalog["codebuddy"].Models {
+				executorIDs = append(executorIDs, model.ID)
+			}
+			if !slices.Equal(executorIDs, []string{tc.want}) {
+				t.Errorf("executor models = %v, want only %q", executorIDs, tc.want)
+			}
+		})
+>>>>>>> fix/kimi-merge-clean
 	}
 }
 

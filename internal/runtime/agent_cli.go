@@ -485,16 +485,14 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 		}
 	case AgentCLIKimi:
 		providerType := map[string]string{AgentCLIProtocolChat: "openai", AgentCLIProtocolResponses: "openai_responses", AgentCLIProtocolMessages: "anthropic"}[protocol]
-		// Kimi resolves --model against the keys under [models]. Keep the
-		// configured key identical to the Agent's real model ID.
-		lines := []string{"default_model = " + strconv.Quote(model), "", "[providers.agentflow]"}
+		lines := []string{`default_model = "agentflow"`, "", "[providers.agentflow]"}
 		if baseURL == "" {
 			lines = append(lines, `type = "kimi"`)
 		} else {
 			lines = append(lines, "type = "+strconv.Quote(providerType), "base_url = "+strconv.Quote(baseURL))
 		}
 		lines = append(lines, "api_key_env = "+strconv.Quote(agentCLIKeyEnv), "",
-			"[models."+strconv.Quote(model)+"]", `provider = "agentflow"`, "model = "+strconv.Quote(model),
+			"[models.agentflow]", `provider = "agentflow"`, "model = "+strconv.Quote(model),
 			"max_context_size = 262144")
 		effort := strings.TrimSpace(options.Effort)
 		if err := domain.ValidateAgentEffort(effort, kind); err != nil {
@@ -515,6 +513,7 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 			}
 			env[kimiThinkingEffortEnv] = nativeEffort
 		}
+<<<<<<< HEAD
 		// Kimi's OpenAI-compatible/shared-key routes can expose vision models
 		// (for example kimi-k3/kimi-k2.6).  The CLI uses this capability list
 		// when deciding whether an attachment may be passed as image input.
@@ -527,6 +526,13 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 			capabilities = `capabilities = ["thinking", "tool_use", "image_in"]`
 		}
 		lines = append(lines, capabilities, "")
+=======
+		capabilities := `["thinking", "tool_use"]`
+		if options.ImageInput {
+			capabilities = `["thinking", "tool_use", "image_in"]`
+		}
+		lines = append(lines, "capabilities = "+capabilities, "")
+>>>>>>> fix/kimi-merge-clean
 		if hook := options.ApprovalCommand; hook != "" {
 			// Kimi validates 1–600 seconds and allows the tool on timeout; the
 			// hook's own retry budget ends well before that.

@@ -31,14 +31,10 @@ import {
   restoreQueued,
   writeQueues,
 } from "./message-queue.js";
-
-const EXECUTOR_KEY = "loopforge.assistant.executor";
-
 function knownExecutor(id) {
   if (id === "claude") return "claude-code";
   return EXECUTORS.some((item) => item.id === id) ? id : "codebuddy";
 }
-
 function storedExecutor() {
   return knownExecutor(readComposerPreference("executor"));
 }
@@ -94,22 +90,23 @@ function preferredModel(list, executor, allowCustom, ...preferences) {
   return available[0]?.id || "";
 }
 
+// Mirrors errAssistantSponsoredModel in internal/httpapi/assistant_sponsor.go;
+// credentialHint turns it into a "去配置" button.
 export function sponsoredModelMessage(models = []) {
   return `平台共享 CodeBuddy 支持以下模型（${models.join("、")}）。使用其他模型时，请选择已配置个人凭据的执行器`;
 }
 
+// The models a user without their own key may chat with, the default first.
 export function sponsoredModelList(catalog) {
   const listed = Array.isArray(catalog?.sponsoredModels) ? catalog.sponsoredModels.filter(Boolean) : [];
   if (listed.length) return listed;
   return catalog?.sponsoredModel ? [catalog.sponsoredModel] : [];
 }
-
 const PROJECT_LIST_TOOLS = new Set([
   "projects_save",
   "projects_delete",
   "projects_restore",
 ]);
-
 const initialProject =
   new URLSearchParams(location.search).get("projectId") || "";
 
@@ -147,6 +144,8 @@ export function useChat() {
     [activeId, setActiveId] = useState(
       new URLSearchParams(location.search).get("session") || null,
     ),
+    // The last conversation reached by opening it rather than by creating it;
+    // the header reveals that conversation's title once it has loaded.
     [revealId, setRevealId] = useState(activeId),
     [projectId, setProjectId] = useState(initialProject),
     [selection, setSelection] = useState(() => ({ executor: storedExecutor(), model: null, effort: null })),
@@ -162,6 +161,8 @@ export function useChat() {
     [steerOnSend, setSteerOnSend] = useState(false),
     // Messages sent while a reply runs, per conversation (see message-queue.js).
     [queues, setQueues] = useState(readQueues),
+    // The generation whose final transcript has been loaded. A queued message
+    // waits for it, so it is sent after the finished (or unfinished) reply.
     [settledId, setSettledId] = useState(null),
     // The conversation whose reply status has been fetched since it was
     // opened. Until then a reply may still be running there, so queued
@@ -191,7 +192,6 @@ export function useChat() {
   );
   const currentId = useRef(activeId),
     sessionRef = useRef(session),
-    lastSuccessfulChoice = useRef(null),
     projectRef = useRef(projectId),
     globalProject = useRef(initialProject),
     submittingRef = useRef(false),
@@ -201,13 +201,46 @@ export function useChat() {
     applyingRef = useRef(new Set()),
     dispatchingRef = useRef(false),
     steeringRef = useRef(null),
-    selectRef = useRef(null),
-    defaultModel = useRef("");
-
+    selectRef = useRef(null);
   currentId.current = activeId;
   sessionRef.current = session;
   projectRef.current = projectId;
+<<<<<<< HEAD
 
+=======
+  const renamedTitles = useRef(new Map());
+  const mergeRenamedTitle = useCallback((stored, titlesAtRequest) => {
+    const renamed = renamedTitles.current.get(stored?.id);
+    return renamed && renamed !== titlesAtRequest.get(stored.id)
+      ? withSessionTitle(stored, renamed)
+      : stored;
+  }, []);
+  const readSession = useCallback(async (id, { recent = false, view = "" } = {}) => {
+    const titlesAtRequest = renamedTitles.current;
+    const mode = recent ? "recent" : view;
+    const path = sessionPath(id) + (mode ? `?view=${mode}` : "");
+    return mergeRenamedTitle(await api(path), titlesAtRequest);
+  }, [mergeRenamedTitle]);
+  const activityRequests = useRef(new Map());
+  const loadActivity = useCallback((id, index, ref) => {
+    const path = sessionPath(id) + `?view=activity&index=${index}&ref=${encodeURIComponent(ref)}`;
+    const pending = activityRequests.current.get(path);
+    if (pending) return pending;
+    const request = api(path).then((activity) => {
+      if (currentId.current !== id) return;
+      setSession((current) => {
+        if (current?.id !== id) return current;
+        const offset = index - messageOffset(current);
+        if (current.messages[offset]?.activityRef !== ref) return current;
+        const messages = current.messages.slice();
+        messages[offset] = { ...messages[offset], activity, activityRef: undefined };
+        return { ...current, messages };
+      });
+    }).finally(() => activityRequests.current.delete(path));
+    activityRequests.current.set(path, request);
+    return request;
+  }, []);
+>>>>>>> fix/kimi-merge-clean
   const refreshSessions = useCallback(async () => {
     const titlesAtRequest = renamedTitles.current;
     const rows = (await api("/api/assistant/sessions") || [])
@@ -221,8 +254,12 @@ export function useChat() {
           : prev,
       );
     }
+<<<<<<< HEAD
   }, []);
 
+=======
+  }, [mergeRenamedTitle]);
+>>>>>>> fix/kimi-merge-clean
   const changeURL = useCallback((id) => {
     const url = new URL(location.href);
     url.searchParams.delete("issueId");
@@ -235,7 +272,6 @@ export function useChat() {
         location.origin,
       );
   }, []);
-
   const syncProject = useCallback((id) => {
     globalProject.current = id;
     window.parent !== window &&
@@ -244,7 +280,6 @@ export function useChat() {
         location.origin,
       );
   }, []);
-
   const open = useCallback(
     (id) => {
       if (id === currentId.current && sessionRef.current?.id === id) return;
@@ -257,9 +292,14 @@ export function useChat() {
       sessionRef.current = null;
       setSession(null);
       executionMachines.resetMachine();
+<<<<<<< HEAD
       setSelection((options) => id
         ? { executor: options.executor, model: null, effort: null }
         : (lastSuccessfulChoice.current || { executor: storedExecutor(), model: null, effort: null }));
+=======
+      draftExecutorPicked.current = false;
+      setSelection((options) => ({ executor: id ? options.executor : accountDefaultsRef.current?.executor || storedExecutor(), model: null, effort: null }));
+>>>>>>> fix/kimi-merge-clean
       setSandboxProfileId("");
       setDraftKnowledgeRefs([]);
       currentId.current = id;
@@ -269,7 +309,6 @@ export function useChat() {
     },
     [changeURL, executionMachines.resetMachine, setGenerationKnown],
   );
-
   const newChat = useCallback(() => {
     setDraftIssueId("");
     open(null);
@@ -394,7 +433,13 @@ export function useChat() {
   }, [applyModelCatalog, refreshSessions]);
   const identityKnown = !!identity;
   useEffect(() => {
+<<<<<<< HEAD
     if (!ready || !activeId) return;
+=======
+    if (!identityKnown || !activeId) return;
+    // send/edit already supplied this session. Reloading it here can return an
+    // older empty snapshot and erase the optimistic message during generation.
+>>>>>>> fix/kimi-merge-clean
     if (sessionRef.current?.id === activeId) return;
     let current = true,
       timer,
@@ -444,8 +489,12 @@ export function useChat() {
       current = false;
       clearTimeout(timer);
     };
+<<<<<<< HEAD
   }, [activeId, ready, syncProject]);
 
+=======
+  }, [activeId, identityKnown, readSession, syncProject]);
+>>>>>>> fix/kimi-merge-clean
   useEffect(() => {
     if (!ready) return;
     const timer = setInterval(
@@ -454,9 +503,7 @@ export function useChat() {
     );
     return () => clearInterval(timer);
   }, [ready, refreshSessions]);
-
   const titlePrompt = (session?.messages || []).find((message) => message.role === "user")?.content || "";
-
   useEffect(() => {
     if (!ready || !session?.id || session.titleEdited || session.titleGenerated) return;
     if (!titlePrompt.trim()) return;
@@ -478,7 +525,9 @@ export function useChat() {
               : item,
           ),
         );
-      } catch {}
+      } catch {
+        // The next tick retries. The prompt title stays until a summary arrives.
+      }
     }, 2000);
     const stop = setTimeout(() => clearInterval(timer), 30000);
     return () => {
@@ -486,13 +535,17 @@ export function useChat() {
       clearInterval(timer);
       clearTimeout(stop);
     };
+<<<<<<< HEAD
   }, [ready, session?.id, session?.title, session?.titleEdited, session?.titleGenerated, titlePrompt]);
 
+=======
+  }, [readSession, ready, session?.id, session?.title, session?.titleEdited, session?.titleGenerated, titlePrompt]);
+  const openedId = session?.id;
+>>>>>>> fix/kimi-merge-clean
   useEffect(() => {
     if (!ready || !activeId || openedId !== activeId) return;
     let cancelled = false,
       timer,
-      connectionErrorTimer,
       source,
       cursor = 0,
       genId = null,
@@ -540,19 +593,14 @@ export function useChat() {
         genId = g.id;
         cursor = 0;
         accumulated = { answer: "", thinking: "", tools: [] };
-        if (previous) {
-          try {
-            const stored = await api(sessionPath(activeId));
-            if (cancelled) return;
-            setSession(stored);
-          } catch {}
-        }
       }
       if (g.stream) {
         accumulated = restoreStream(g.stream);
         cursor = g.stream.sequence;
       }
       const events = (g.events || []).filter((e) => e.sequence > cursor);
+      // Old persisted generations can lack a snapshot; use their surviving tail
+      // once instead of polling the same missing beginning forever.
       cursor = Math.max(cursor, ...events.map((e) => e.sequence));
       accumulated = mergeEvents(accumulated, events);
       setLive(accumulated);
@@ -585,14 +633,7 @@ export function useChat() {
       };
       let updates = Promise.resolve();
       stream.addEventListener("generation", (e) => {
-        let g;
-        try { g = JSON.parse(e.data); }
-        catch (error) {
-          if (source === stream) close();
-          if (isCurrent(revision)) setError("生成状态数据无效，正在重新同步…");
-          schedulePoll(500);
-          return;
-        }
+        const g = JSON.parse(e.data);
         updates = updates
           .then(async () => {
             if (cancelled || source !== stream) return;
@@ -614,10 +655,6 @@ export function useChat() {
         void updates.then(() => {
           if (cancelled || source !== stream) return;
           close();
-          // EventSource reconnects automatically, but we deliberately switch
-          // to the durable generation endpoint so a short network reset does
-          // not surface as a persistent user error. A terminal status clears
-          // any prior transient warning in consume().
           schedulePoll(500);
         });
       };
@@ -641,13 +678,6 @@ export function useChat() {
           `${sessionPath(activeId)}/generation?after=${cursor}${condition}`,
         );
         if (!isCurrent(revision)) return schedulePoll(200);
-        // A successful durable read proves the API connection is back even
-        // when the stream itself closed normally or the next poll is delayed.
-        if (connectionError) {
-          const recovered = connectionError;
-          connectionError = "";
-          setError((current) => (current === recovered ? "" : current));
-        }
         generationFound = true;
         await consume(g, revision);
         if (!isCurrent(revision)) return schedulePoll(200);
@@ -658,19 +688,8 @@ export function useChat() {
         // No reply was ever started here: nothing can be running.
         if (e.status === 404 && !generationFound) setGenerationKnown(activeId);
         else {
-          connectionError = e.status
-            ? e.message
-            : "连接暂时中断，正在重连…";
-          // Do not put a transient transport blip into the main error banner.
-          // Keep retrying and surface it only if the API remains unavailable
-          // across several polls; successful reads clear the pending state.
-          if (e.status) setError(connectionError);
-          else if (!connectionErrorTimer) {
-            connectionErrorTimer = setTimeout(() => {
-              if (isCurrent(revision) && connectionError)
-                setError(connectionError);
-            }, 5000);
-          }
+          connectionError = e.status ? e.message : "连接暂时中断，正在重连…";
+          setError(connectionError);
         }
         schedulePoll(2000);
       }
@@ -679,7 +698,6 @@ export function useChat() {
     return () => {
       cancelled = true;
       clearTimeout(timer);
-      clearTimeout(connectionErrorTimer);
       source?.close();
     };
   }, [activeId, openedId, readSession, ready, refreshSessions, setGenerationKnown]);
@@ -730,7 +748,6 @@ export function useChat() {
     },
     [generation?.status, newChat, refreshSessions, syncProject],
   );
-  
   selectRef.current = selectProject;
   // Starts a new conversation in a project without binding or leaving the
   // conversation that is open now (selectProject would bind a personal one).
@@ -753,7 +770,6 @@ export function useChat() {
     const project = projects.find((p) => p.id === projectId);
     if (project && !canChatInProject(project, user)) setProjectId("");
   }, [ready, activeId, projectId, projects, user]);
-
   useEffect(() => {
     const listener = (e) => {
       if (
@@ -800,14 +816,24 @@ export function useChat() {
         );
     return () => window.removeEventListener("message", listener);
   }, [ready]);
+<<<<<<< HEAD
 
   const codeBuddy = executor === "codebuddy";
   const listedForEngine = engineModels(models, executor);
   const executorModels = listedForEngine.length || codeBuddy
     ? (codeBuddy ? models.filter((m) => !m.engine || m.engine === "codebuddy") : listedForEngine)
     : providerCatalogs[executor]?.models || [];
+=======
+  // The composer can restore this user's draft once their identity is known.
+  // The chat already renders its own loading state for a pending transcript.
+  useEffect(() => {
+    if (identityKnown && window.parent !== window)
+      window.parent.postMessage({ type: "agentflow-chat-visible" }, location.origin);
+  }, [identityKnown]);
+>>>>>>> fix/kimi-merge-clean
   const missingKey = !!user && !user.codeBuddyApiKeyConfigured;
-  
+  // Without their own key users chat on the platform's shared key, limited to
+  // the models the administrator allowed (the first is the default).
   const sponsoredModel = sponsoredModels[0] || "";
   function composerRunnerId(conversation) {
     if (!executionLocked(conversation)) return executionMachines.defaultRunnerId;
@@ -910,7 +936,11 @@ export function useChat() {
   }
   const composerModel = resolveComposerModel({ executor, model, effort }, session, !activeId);
   const {
+<<<<<<< HEAD
     personalMachineId, personalMachine, agyAccountKey, catalogToLoad,
+=======
+    personalMachineId, agyAccountKey, catalogToLoad, codeBuddy, executorModels, canEnterCustomModel,
+>>>>>>> fix/kimi-merge-clean
     sponsored, activeModelEntry, activeModel, activeEffort,
   } = composerModel;
   let modelCredentialSource = "";
@@ -1052,6 +1082,7 @@ export function useChat() {
       rememberModelChoice(activeModel, level);
     }
   }
+<<<<<<< HEAD
   // Credential flags are omitted when false, so drop the old ones before
   // merging; otherwise a cleared key would still look configured.
   const refreshUser = useCallback(
@@ -1077,6 +1108,27 @@ export function useChat() {
     [],
   );
 
+=======
+  const refreshUser = useCallback(async () => {
+    const read = ++userRead.current;
+    try {
+      const rows = await api("/api/users");
+      if (read !== userRead.current) return;
+      setUsers(rows || []);
+      const fresh = rows?.find(row => row.id === identity?.id);
+      // Drop a "please configure X" error once X is configured.
+      setError(old => {
+        const hint = credentialHint(old);
+        return hint && credentialFieldConfigured(fresh, hint.field) ? "" : old;
+      });
+    } catch {}
+  }, [identity?.id]);
+  const refreshCredentials = useCallback(() => {
+    catalogRequests.current.clear();
+    setProviderCatalogs({});
+    requestModelCatalogRefresh((revision) => revision + 1);
+  }, []);
+>>>>>>> fix/kimi-merge-clean
   useEffect(() => {
     const onMessage = (e) => {
       if (
@@ -1120,7 +1172,6 @@ export function useChat() {
     };
   }, [ready, modelCatalogRefresh, refreshUser, applyModelCatalog]);
   useEffect(() => writeQueues(queues), [queues]);
-
   useEffect(() => {
     const s = steeringRef.current;
     if (!s) return;
@@ -1128,6 +1179,8 @@ export function useChat() {
       steeringRef.current = null;
       setSteering(null);
     };
+    // Another conversation is open (the server still follows up there), or
+    // the follow-up turn has started and owns the conversation now.
     if (s.sessionId !== activeId || (generation?.id && generation.id !== s.generationId))
       return done();
     if (generation?.id !== s.generationId || generation.status === "running") return;
@@ -1146,7 +1199,6 @@ export function useChat() {
       setError("插入的消息已记录，但新一轮回复没有开始，请重新发送。");
     }
   });
-
   useEffect(() => {
     const id = activeId;
     const next = nextQueued(queues, id);
@@ -1165,17 +1217,18 @@ export function useChat() {
         dispatchingRef.current = false;
       });
   });
-
   const removeQueuedMessage = useCallback(
     (itemId) => setQueues((old) => removeQueued(old, currentId.current, itemId)),
     [],
   );
-
   const resumeQueue = useCallback(() => {
     setError("");
     setQueues((old) => holdQueue(old, currentId.current, false));
   }, []);
-
+  // "Send now" on a queued message. Like Codex, it interrupts the running
+  // reply: what that reply already wrote stays in the conversation and the
+  // assistant continues with this message. The rest of the queue keeps
+  // waiting. Without a running reply the message is simply sent first.
   async function sendNow(itemId) {
     const id = currentId.current;
     const item = id ? queues[id]?.items.find((m) => m.id === itemId) : null;
@@ -1234,7 +1287,6 @@ export function useChat() {
       return false;
     }
   }
-
   async function send({
     text,
     attachments = [],
@@ -1291,40 +1343,19 @@ export function useChat() {
       return true;
     }
     if (sandboxBusyRef.current) { setError("运行环境仍在保存，请稍后发送。"); return false; }
-
-    // Claim the send target before any credential or model checks can yield.
+    if (executionMachines.machineSavingRef.current) { setError("执行机器仍在保存，请稍后发送。"); return false; }
+    if (!executionLocked(sessionRef.current) && !executionMachines.machinesReady) {
+      setError(executionMachines.machineError || "执行机器仍在加载，请稍后发送。");
+      return false;
+    }
+    // Claim the send and its target before a credential check can yield.
     let s = sessionRef.current?.id === currentId.current ? sessionRef.current : null;
     const draft = s ? null : {
-      projectId: projectRef.current,
-      issueId: draftIssueId,
-      isActive: isDraftActive,
-      choice: null,
+      projectId: projectRef.current, issueId: draftIssueId, isActive: isDraftActive, choice: null,
     };
     savingDraft.current = draft;
     const viewingTarget = () => s ? currentId.current === s.id : isDraftVisible(draft);
-
-    // ================= 🚨 核心修改：注释掉前端的 Key 拦截 =================
-    // 让请求直接发给后端，由后端的 assistantTurnUser 去查共享 Key
-    /*
-    if (
-      codeBuddy &&
-      !sponsoredModel &&
-      users.find((u) => u.id === user?.id)?.codeBuddyApiKeyConfigured ===
-        undefined &&
-      user &&
-      !user.isGuest
-    ) {
-      const rows = await api("/api/users").catch(() => null);
-      if (rows) setUsers(rows);
-      const fresh = rows?.find((u) => u.id === user.id);
-      if (fresh && !fresh.codeBuddyApiKeyConfigured) {
-        setError("请先在个人配置中配置自己的 CodeBuddy API Key");
-        return false;
-      }
-    }
-    */
-    // =======================================================================
-
+    generationRevision.current++;
     submittingRef.current = true;
     setSubmitting(true);
     setError("");
@@ -1385,6 +1416,7 @@ export function useChat() {
         authorId: user?.id,
         authorName: user?.loginName,
         content,
+        // Shown until the stored transcript (stamped by the server) arrives.
         createdAt: new Date().toISOString(),
         ...(attachments.length ? { attachments } : {}),
         ...(references.length ? { references } : {}),
@@ -1416,16 +1448,12 @@ export function useChat() {
         projectId: s.projectId || "",
         runId: s.runId || "",
         executor,
-        // Submit the model returned by modelForRequest. It is the selected
-        // executor/model pair after catalog validation; using the stale
-        // `model` state here could send a project-reset value such as the
-        // CodeBuddy default even when the picker shows DeepSeek.
         ...chosen,
-        approvalMode,
+        ...approval,
+        executionTarget,
         messages,
       });
       if (currentId.current === s.id) {
-        lastSuccessfulChoice.current = { executor, ...chosen };
         setSession((old) => old?.id === s.id ? { ...old, executionTargetLocked: true,
           executionTarget: g.executionTarget || executionTarget,
           issueUnavailable: g.issueUnavailable ?? old.issueUnavailable } : old);
@@ -1460,7 +1488,6 @@ export function useChat() {
       setSubmitting(false);
     }
   }
-
   async function stop() {
     if (!activeId || generation?.status !== "running" || generation.cancelRequested ||
       (stopRequestRef.current?.sessionId === activeId && stopRequestRef.current.generationId === generation.id)) return;
@@ -1481,7 +1508,6 @@ export function useChat() {
       if (currentId.current === request.sessionId) setError(e.message);
     }
   }
-
   async function rename(id, title) {
     const saved = await write(`${sessionPath(id)}/title`, { title }, "PUT");
     // Requests started before this rename can still return an older title.
@@ -1490,7 +1516,6 @@ export function useChat() {
     setSessions((rows) => rows.map((row) => row.id === id ? withSessionTitle(row, saved) : row));
     return true;
   }
-
   async function archive(id, archived) {
     try {
       await write(`${sessionPath(id)}/archive`, { archived });
@@ -1500,7 +1525,6 @@ export function useChat() {
       setError(e.message);
     }
   }
-
   async function remove(id) {
     try {
       await api(sessionPath(id), { method: "DELETE" });
@@ -1511,7 +1535,6 @@ export function useChat() {
       setError(e.message);
     }
   }
-
   async function edit(index, content, fork = false) {
     if (historyPending()) {
       setError(historyPendingMessage);
@@ -1573,7 +1596,6 @@ export function useChat() {
       setSubmitting(false);
     }
   }
-
   async function applyDraft(messageIndex, draftIndex, review = {}) {
     if (historyPending()) throw Error(historyPendingMessage);
     const id = activeId;
@@ -1589,6 +1611,8 @@ export function useChat() {
       if (generation?.status === "running")
         throw Error("请等待回复结束后再确认操作。");
       if (draft.proposal && !draft.decision) {
+        // Accept before running it: once the timeout has handed the work to
+        // the assistant, the accept fails and the operation must not run.
         try {
           stored = (
             await write(`${sessionPath(id)}/proposals`, {
@@ -1616,6 +1640,11 @@ export function useChat() {
         if (error.draftChanged && currentId.current === id) setSession(stored);
         throw error;
       }
+<<<<<<< HEAD
+=======
+      // The session header lets a confirmed LOOP continue in this
+      // conversation's workspace.
+>>>>>>> fix/kimi-merge-clean
       const result = await api("/mcp", {
         method: "POST",
         headers: { "x-agentflow-chat-session": id },
@@ -1645,6 +1674,8 @@ export function useChat() {
       draft.saved = true;
       draft.savedResult = result.result.structuredContent?.data || null;
       if (PROJECT_LIST_TOOLS.has(draft.tool)) {
+        // A project created or removed here must show up in both project
+        // pickers right away, not after a hard refresh of the page.
         void api("/api/projects")
           .then((rows) => Array.isArray(rows) && setProjects(rows))
           .catch(() => {});
@@ -1660,6 +1691,8 @@ export function useChat() {
       }, "PUT");
       if (currentId.current === id) {
         setSession(saved);
+        // Confirmation resumes the original goal, while subsequent writes still
+        // require their own confirmation. A failed receipt must never be replayed.
         await send({
           text: `已确认并执行 ${draft.tool}。请核对这条草稿的保存回执，继续完成原始请求；不要重复刚才的写入，下一项需要确认时提交草稿，全部完成时总结实际结果。`,
           messagesOverride: saved.messages,
@@ -1678,7 +1711,8 @@ export function useChat() {
       applyingRef.current.delete(key);
     }
   }
-
+  // Answers an assistant proposal card. Declining work the assistant had not
+  // started continues with the turn the server returns.
   async function decideProposal(messageIndex, draftIndex, decision, approvalMode = "confirm") {
     if (historyPending()) throw Error(historyPendingMessage);
     const id = activeId;
@@ -1708,7 +1742,6 @@ export function useChat() {
       applyingRef.current.delete(key);
     }
   }
-
   async function linkIssue(issueId) {
     if (submittingRef.current || generation?.status === "running") {
       setError("请等待回复结束或停止生成，再关联需求。");
@@ -1768,7 +1801,11 @@ export function useChat() {
     } catch (e) { setError(e.message); return false; }
     finally { sandboxBusyRef.current = false; setSandboxBusy(false); }
   }
+<<<<<<< HEAD
 
+=======
+  const workspaceRunId = session?.workspaceRunId || session?.runId;
+>>>>>>> fix/kimi-merge-clean
   useEffect(() => {
     if (!workspaceRunId) return;
     let current = true;
@@ -1783,8 +1820,20 @@ export function useChat() {
       if (current) setLoadedWorkspace({ id: workspaceRunId, error: "无法加载工作区执行机器" });
     });
     return () => { current = false; };
+<<<<<<< HEAD
   }, [session?.workspaceRunId, session?.runId]);
 
+=======
+  }, [workspaceRunId]);
+  const workspace = loadedWorkspace?.id === workspaceRunId ? loadedWorkspace : null;
+  const sandboxSnapshot = workspace?.workflow?.sandboxSnapshot?.profile;
+  const workspaceSandboxId = sandboxSnapshot?.id || workspace?.workflow?.sandboxProfileId;
+  const workspaceSandbox = workspaceSandboxId && (
+    sandboxSnapshot
+      ? { ...sandboxSnapshot, id: workspaceSandboxId }
+      : sandboxes.find((row) => row.id === workspaceSandboxId) || { id: workspaceSandboxId }
+  );
+>>>>>>> fix/kimi-merge-clean
   async function refresh() {
     await executionMachines.refreshMachines();
     const sandboxRows = await api("/api/sandboxes").catch(() => null);
@@ -1797,9 +1846,24 @@ export function useChat() {
     }
     await refreshSessions();
   }
+<<<<<<< HEAD
 
   const adoptCLIInstall = useCallback((message) => {
     setError(message);
+=======
+  const adoptCLIInstall = useCallback((message, engine) => {
+    const usesEngine = (stored) => stored &&
+      knownExecutor(stored.executor || engineOfModel(stored.model)) === engine;
+    const sameEngine = usesEngine(sessionRef.current);
+    setCatalogEngines((current) => current.map((item) =>
+      item.id === engine && item.serverMissing ? { ...item, serverMissing: false } : item,
+    ));
+    refreshCredentials();
+    setError((current) =>
+      !current || isCLIInstallNotice(current) || cliFailureSettles(current, engine, sameEngine)
+        ? message : current,
+    );
+>>>>>>> fix/kimi-merge-clean
     setGeneration((current) =>
       current?.status !== "running" &&
       (cliFailureSettles(current?.error, engine, sameEngine) ||
@@ -1819,8 +1883,16 @@ export function useChat() {
       return messages.some((item, index) => item !== current.messages[index])
         ? { ...current, messages } : current;
     });
+<<<<<<< HEAD
   }, []);
 
+=======
+  }, [refreshCredentials]);
+  const visibleProjects = useMemo(() => projects.map((project) => {
+    const name = displayProjectName(project.id, project.name);
+    return name === project.name ? project : { ...project, name };
+  }), [projects]);
+>>>>>>> fix/kimi-merge-clean
   return {
     user,
     loadActivity,
@@ -1859,7 +1931,7 @@ export function useChat() {
     activeId,
     revealId,
     projectId,
-    model: sponsored ? model : activeModel,
+    model: activeModel,
     modelDetails: activeModelEntry,
     effort: activeEffort,
     setEffort: chooseEffort,

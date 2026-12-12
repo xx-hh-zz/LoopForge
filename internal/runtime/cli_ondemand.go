@@ -44,12 +44,18 @@ func onDemandCLICatalog() map[string]onDemandCLI {
 		"codebuddy":   {Engine: "codebuddy", Binary: "codebuddy", Package: "@tencent-ai/codebuddy-code", Bundled: true},
 		"claude-code": {Engine: "claude-code", Binary: "claude", Package: "@anthropic-ai/claude-code"},
 		"opencode":    {Engine: "opencode", Binary: "opencode", Package: "opencode-ai"},
+<<<<<<< HEAD
 		"cursor":      {Engine: "cursor", Binary: "cursor-agent", Script: cursorInstallScript},
 		"agy":         {Engine: "agy", Binary: "agy", Script: agyInstallScript},
 		// Keep the runtime installer aligned with the published sandbox image.
 		// A floating Kimi version can change the native session format between
 		// turns, making resume fail when a conversation lands on another pod.
 		"kimi":        {Engine: "kimi", Binary: "kimi", Package: "@moonshot-ai/kimi-code@2.5.2"},
+=======
+		"cursor":      {Engine: "cursor", Binary: cursorCLIBinary, InstallerURL: cursorInstallerURL},
+		"agy":         {Engine: "agy", Binary: "agy", InstallerURL: agyInstallerURL},
+		"kimi":        {Engine: "kimi", Binary: "kimi", Package: "@moonshot-ai/kimi-code"},
+>>>>>>> fix/kimi-merge-clean
 		"pi":          {Engine: "pi", Binary: "pi", Package: "@earendil-works/pi-coding-agent"},
 		"dsh":         {Engine: "dsh", Binary: "dsh", Package: "@deepseek-ai/dsh@" + DeepSeekHarnessVersion, RelaxEngines: true, Bundled: true},
 	}

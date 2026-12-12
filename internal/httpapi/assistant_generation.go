@@ -153,12 +153,7 @@ func (h *assistantHandlers) startGeneration(c *gin.Context) {
 		c.JSON(403, gin.H{"error": err.Error()})
 		return
 	}
-	// A CLI process/session is model-specific even when the provider engine is
-	// unchanged. Reusing a Kimi session after switching from k3.1-pro to k2.6
-	// leaves the old config.toml and agent-file path in effect, which makes the
-	// new turn fail with "Model ... is not configured" or ENOENT. Force a fresh
-	// CLI session whenever either the engine or the concrete model changes.
-	freshCLI := old.ID != "" && (assistantConversationEngine(old.Messages, executor) != cliEngine || strings.TrimSpace(old.Model) != strings.TrimSpace(req.Model))
+	freshCLI := old.ID != "" && assistantConversationEngine(old.Messages, executor) != cliEngine
 	if old.ID != "" {
 		if len(req.Messages) < len(old.Messages) {
 			c.JSON(409, gin.H{"error": "会话已更新，请重新打开后发送"})
@@ -552,7 +547,11 @@ func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 	}
 	stored, ok := h.repo.User(current.ID)
 	if !ok {
+<<<<<<< HEAD
 		c.JSON(400, gin.H{"error": "【001】请先配置个人 CodeBuddy API Key"})
+=======
+		c.JSON(400, gin.H{"error": "当前用户不可用"})
+>>>>>>> fix/kimi-merge-clean
 		return
 	}
 	ownerID, _, err := h.conversationScope(c, c.Param("id"), "", "", stored.ID)

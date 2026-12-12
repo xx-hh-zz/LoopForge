@@ -289,7 +289,11 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.GET("/api/platform/accounts", api.users.platformAccounts)
 	g.POST("/api/platform/accounts", api.users.platformAccounts)
 	g.PUT("/api/platform/accounts/:id/password", api.users.resetPlatformAccountPassword)
+<<<<<<< HEAD
 	g.DELETE("/api/platform/accounts/:id", api.users.deletePlatformAccount)
+=======
+	g.PUT("/api/platform/accounts/:id/disabled", api.users.setPlatformAccountDisabled)
+>>>>>>> fix/kimi-merge-clean
 	g.GET("/api/platform/codebuddy-key", api.users.platformCodeBuddyKey)
 	g.PUT("/api/platform/codebuddy-key", api.users.platformCodeBuddyKey)
 	g.DELETE("/api/platform/codebuddy-key", api.users.platformCodeBuddyKey)
@@ -299,9 +303,25 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/api/platform/git-ssh-hosts/preview", api.sshHostTrust.preview)
 	g.PUT("/api/platform/git-ssh-hosts/:host", api.sshHostTrust.save)
 	g.DELETE("/api/platform/git-ssh-hosts/:host", api.sshHostTrust.remove)
+<<<<<<< HEAD
 	g.GET("/api/platform/kimi-key", api.users.platformKimiKey)
 	g.PUT("/api/platform/kimi-key", api.users.platformKimiKey)
 	g.DELETE("/api/platform/kimi-key", api.users.platformKimiKey)
+=======
+	g.GET("/api/platform/git-https-hosts", api.httpsHostTrust.list)
+	g.POST("/api/platform/git-https-hosts/preview", api.httpsHostTrust.preview)
+	g.POST("/api/platform/git-https-hosts", api.httpsHostTrust.save)
+	g.PUT("/api/platform/git-https-hosts/:host", api.httpsHostTrust.save)
+	g.DELETE("/api/platform/git-https-hosts/:host", api.httpsHostTrust.remove)
+	g.GET("/api/git-https-hosts", api.httpsHostTrust.choices)
+	g.GET("/api/platform/public-url", api.platformSetting.publicURL)
+	g.PUT("/api/platform/public-url", api.platformSetting.publicURL)
+	g.DELETE("/api/platform/public-url", api.platformSetting.publicURL)
+	g.GET("/api/platform/git-http-hosts", api.httpHostTrust.list)
+	g.POST("/api/platform/git-http-hosts", api.httpHostTrust.save)
+	g.DELETE("/api/platform/git-http-hosts/:host", api.httpHostTrust.remove)
+	g.GET("/api/git-http-hosts", api.httpHostTrust.choices)
+>>>>>>> fix/kimi-merge-clean
 	// master(net/http) 的 /api/users/ 子树只接受 PUT /api/users/<id>/credentials
 	// 一种形态，其余任何方法/子路径都走 method(w) → 405 JSON。
 	g.Any("/api/users/:id/credentials", func(c *gin.Context) {
@@ -917,12 +937,16 @@ func (s *Server) bootstrap(c *gin.Context) {
 	if len(sharedModels) > 0 {
 		sponsoredModel = sharedModels[0]
 	}
+<<<<<<< HEAD
 	sharedKimiKey := gin.H{"configured": false, "models": []string{}}
 	if currentUserID > 0 {
 		if shared, ok := s.repo.SharedKeyByProvider("kimi"); ok {
 			sharedKimiKey = gin.H{"configured": true, "models": shared.Models}
 		}
 	}
+=======
+	lang := locale.Request(c.Request)
+>>>>>>> fix/kimi-merge-clean
 	c.JSON(200, map[string]any{
 		"businessDomains": businessDomains, "projects": domain.PublicProjects(projects), "repositories": domain.PublicRepositories(repositories),
 		"agents": catalogAgents(agents, lang), "rules": rules, "skills": skills, "mcpServers": mcpServers,
@@ -934,11 +958,18 @@ func (s *Server) bootstrap(c *gin.Context) {
 		// Set when users without their own CodeBuddy API Key can still chat
 		// and run LOOPs on the platform's shared key, limited to these models
 		// (sponsoredModel is the default).
+<<<<<<< HEAD
 		"sponsoredModel":  sponsoredModel,
 		"sponsoredModels": sharedModels,
 		// Expose only whether the shared Kimi Code key is usable and its
 		// model allow-list; never include the key or Base URL in bootstrap.
 		"sharedKimiKey": sharedKimiKey,
+=======
+		"sponsoredModel":    sponsoredModel,
+		"sponsoredModels":   sharedModels,
+		"assistantDefaults": assistantDefaults,
+		"gongfengHost":      config.GongfengHost(),
+>>>>>>> fix/kimi-merge-clean
 	})
 }
 

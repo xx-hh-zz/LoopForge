@@ -20,7 +20,6 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ---------- Run header mapping ----------
@@ -1373,32 +1372,33 @@ func clipUTF8Column(s string, maxBytes int) string {
 // re-check keep a queued run from being promoted mid-delete.
 func (r *RunsRepo) DeleteRun(id string) error {
 	return r.DB.Transaction(func(tx *gorm.DB) error {
+<<<<<<< HEAD
 		return deleteRunInTransaction(tx, id)
-	})
-}
-
-// deleteRunInTransaction removes a settled run and all child records using an
-// existing transaction. Account deletion uses the same path so cleanup stays
-// atomic with the identity removal.
-func deleteRunInTransaction(tx *gorm.DB, id string) error {
-	query := tx.Where("id = ?", id)
-	if tx.Dialector.Name() == "mysql" {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
-	var row runRow
-	err := query.Take(&row).Error
-	if err != nil {
-		return err
-	}
-	if row.Status == "running" || row.Status == "waiting" || row.Status == "queued" {
-		return fmt.Errorf("run %s is %s: cancel it before deleting", id, row.Status)
-	}
-	for _, table := range []string{"run_nodes", "run_events", "run_telemetry", "run_logs", "run_artifacts", "run_evals", "run_workspace_checkpoint_chunks", "run_workspace_checkpoints"} {
-		if err := tx.Table(table).Where("run_id = ?", id).Delete(nil).Error; err != nil {
-			return fmt.Errorf("runs delete %s: %w", id, err)
+=======
+		row, err := r.takeRunForUpdate(tx, id)
+		if err != nil {
+			return err
 		}
-	}
-	return tx.Where("id = ?", id).Delete(&runRow{}).Error
+		if row.Status == "running" || row.Status == "waiting" || row.Status == "queued" {
+			return fmt.Errorf("run %s is %s: cancel it before deleting", id, row.Status)
+		}
+		if row.Kind == domain.RunKindWorkspace {
+			inUse, err := workspaceSOPRunExists(r.workspaceSOPRuns(tx, id, nil))
+			if err != nil {
+				return err
+			}
+			if inUse {
+				return fmt.Errorf("工作区仍有关联的 LOOP 运行：%w", ErrWorkspaceInUse)
+			}
+		}
+		for _, table := range []string{"run_nodes", "run_events", "run_telemetry", "run_logs", "run_artifacts", "run_artifact_blob_chunks", "run_artifact_blobs", "run_evals", "run_workspace_checkpoint_chunks", "run_workspace_checkpoints"} {
+			if err := tx.Table(table).Where("run_id = ?", id).Delete(nil).Error; err != nil {
+				return fmt.Errorf("runs delete %s: %w", id, err)
+			}
+		}
+		return tx.Where("id = ?", id).Delete(&runRow{}).Error
+>>>>>>> fix/kimi-merge-clean
+	})
 }
 
 // ---------- Run leases ----------

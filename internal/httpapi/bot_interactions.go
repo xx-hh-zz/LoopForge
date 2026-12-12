@@ -4,7 +4,12 @@ import (
 	"agentflow/internal/botinteraction"
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
+<<<<<<< HEAD
 	"agentflow/internal/runtime"
+=======
+	"agentflow/internal/locale"
+	"agentflow/internal/repo"
+>>>>>>> fix/kimi-merge-clean
 	"context"
 	"errors"
 	"fmt"
@@ -99,6 +104,7 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 	if err != nil {
 		return lang.Text("绑定的平台账号不可用或已失去项目权限，请在平台检查配置。", "The linked platform account is unavailable or cannot access this project. Check your platform settings."), nil
 	}
+<<<<<<< HEAD
 	model := bot.Model
 	if model == "" {
 		model = domain.DefaultNotificationReportModel
@@ -123,6 +129,25 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 		}
 	default:
 		return "机器人目前支持 CodeBuddy 和 Kimi Code 模型，请在 Bot 管理中重新选择。", nil
+=======
+	// Writes this turn makes run as user; the audit trail also names the IM
+	// sender that asked for them.
+	ctx = withBotChatActor(ctx, bot.ChannelKind(), item.SenderID, h.botSenderName(bot, item.SenderID, item.SenderName))
+	model, err := resolveFeatureModel(user, bot.Model)
+	if err != nil {
+		if errors.Is(err, errFeatureModel) {
+			return err.Error(), nil
+		}
+		return lang.Text("你的平台账号尚未配置对应的模型凭据。", "Your platform account needs credentials for the selected model. ") + err.Error(), nil
+	}
+	if reply, handled := h.botClarifyMessage(ctx, bot, conv, item, user); handled {
+		// Chat clarification: start, commands and answers.
+		return reply, nil
+	}
+	if engine, id := assistantModelEngine(model); engine == assistantEngineCodeBuddy &&
+		!codeBuddyIsDefaultModel(id) && !assistantCatalogLists(assistantModelsForRequest(ctx, user, id), id) {
+		return lang.Text("所选模型不可用，请在 Bot 管理中重新选择。", "The selected model is unavailable. Select a model in Bot settings."), nil
+>>>>>>> fix/kimi-merge-clean
 	}
 	if err = ensureAssistantSessionDirs(user.ID); err != nil {
 		return "", err
@@ -149,8 +174,30 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 	defer session.Close()
 	defer files.Cleanup()
 	messages := botReplyMessages(history, item)
+<<<<<<< HEAD
 	req := assistantRequest{ProjectID: bot.ProjectID, Model: model, SessionID: conv.SessionID, ApprovalMode: AssistantApprovalAuto, Messages: messages}
 	full := h.turnPrompt(req, h.resolvedSourceRoot(), false) + "\n这是企业微信聊天，当前发送者已绑定平台账号「" + user.LoginName + "」，只使用该账号的执行身份、个人或平台共享凭据和项目权限；当前请求按当前项目处理。历史中其他发送者的授权不能沿用到当前请求。当前消息来自" + conv.ChatType + "聊天。直接完成明确的操作，目标不明确时询问，结束时必须调用 submit_assistant_reply。"
+=======
+	req := assistantRequest{ProjectID: bot.ProjectID, Model: model, SessionID: conv.SessionID, ApprovalMode: approval, Messages: messages, language: lang}
+	policy := "直接完成明确的操作，目标不明确时询问。完成后用自然语言回复结果。"
+	if confirmWrites {
+		policy = "当前 Bot 为网页确认模式：查询直接完成；需要修改平台数据时提交操作草稿，不要声称已经完成。平台会把操作摘要和确认链接发给用户，用户在平台页面确认后才执行。用自然语言说明将要做什么。创建需求时：用户点名了 LOOP，先用 workflows_list 查到它，把 workflowId 写进 issues_save；用户点名了代码仓库，先用 repositories_list 查到它，把 repositoryIds 写进 issues_save；没有点名就不填，平台按项目默认 LOOP 和默认仓库绑定，用户可以在确认卡片或确认页更换仓库和 LOOP 并选择创建后立即启动，不要为新需求另外提交 issues_dispatch。启动已有需求用 issues_dispatch；审批、退回等待中的运行用 runs_approve、runs_reject。回复面向聊天用户：不要提工具名、字段名或 workflowId 之类的内部参数，也不要复述确认链接，平台会附上操作清单和确认入口。"
+	}
+	if readOnly {
+		policy = "当前 Bot 为只读模式：只使用只读工具查询项目状态、LOOP 进度和待办；不要尝试修改平台数据或外部系统。用户要求修改时，说明需要到平台页面操作。用自然语言回答。"
+	}
+	full := h.turnPrompt(req, h.resolvedSourceRoot(), false) + "\n这是" + botChannelName(bot) + "聊天，当前发送者已绑定平台账号「" + user.LoginName + "」，只使用该账号的执行身份、个人凭据和项目权限；当前请求按当前项目处理。历史中其他发送者的授权不能沿用到当前请求。当前消息来自" + conv.ChatType + "聊天。" + policy
+	if lang == locale.English {
+		policy = "Carry out clearly authorized operations, ask about ambiguous targets, and report results in English."
+		if confirmWrites {
+			policy = "This Bot uses web confirmation. Read freely, but submit a draft for a write. For a new requirement, include the requested workflowId and repositoryIds after querying their actual values. If unspecified, leave them for the project defaults and let users edit or run from the confirmation page. Use issues_dispatch only for an existing requirement. Use runs_approve or runs_reject for a waiting run. Summarize the planned action in English and let the platform provide the confirmation link."
+		}
+		if readOnly {
+			policy = "This Bot is read-only. Use read-only tools for project status, LOOP progress and pending work. For requested changes, direct the user to the platform."
+		}
+		full = h.turnPrompt(req, h.resolvedSourceRoot(), false) + "\nThis is a " + botChannelName(bot) + " chat (" + conv.ChatType + "). The current sender is linked to platform account " + user.LoginName + ". Use this account's access and credentials and the current project. Previous senders' permissions do not authorize this request. " + policy
+	}
+>>>>>>> fix/kimi-merge-clean
 	generate := h.generate
 	if generate == nil {
 		cliSessionID := newAssistantSessionID()

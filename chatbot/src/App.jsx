@@ -514,8 +514,6 @@ export default function App() {
     ),
     [theme, setTheme] = useState(() => readThemePreference(localStorage)),
     [environmentVisibility, setEnvironmentVisibility] = useState(() => readJSON(environmentVisibilityKey, {}));
-  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-  const [activeOutlineIndex, setActiveOutlineIndex] = useState(null);
   const environmentPreferenceOwner = String(chat.user?.id || "guest");
   const showEnvironmentPicker = environmentVisibility[environmentPreferenceOwner] === true;
   function changeEnvironmentVisibility(visible) {
@@ -538,11 +536,11 @@ export default function App() {
     fileInput = useRef(),
     scroll = useRef(),
     follow = useRef(true),
-    scrollingToBottom = useRef(false),
     draftReady = useRef(null),
     draftOrigin = useRef(null),
     savingDraftApproval = useRef(null),
     previousArtifacts = useRef({ id: null, ids: new Set(), baselined: false }),
+<<<<<<< HEAD
     dialogInput = useRef(),
     composerPreviews = useRef(new Map());
 
@@ -559,6 +557,16 @@ export default function App() {
   useLayoutEffect(() => {
     resizeComposerInput();
   }, [text, chat.activeId, resizeComposerInput]);
+=======
+    dialogInput = useRef();
+  const previews = useMemo(() => ({ uploaded: new Map(), pending: new Set() }), [chat.user?.id]);
+  useEffect(() => () => {
+    for (const url of previews.uploaded.values()) URL.revokeObjectURL(url);
+    for (const url of previews.pending) URL.revokeObjectURL(url);
+    previews.uploaded.clear();
+    previews.pending.clear();
+  }, [previews]);
+>>>>>>> fix/kimi-merge-clean
   // A requirement handed over by the workbench drafts in its own slot so the
   // project's unsent new-conversation draft and attachments stay untouched.
   const newDraftSlot = issueDraft && issueDraft.projectId === chat.projectId ? "issue:" + issueDraft.issueId : "new:" + chat.projectId;
@@ -566,57 +574,6 @@ export default function App() {
   const draftKey = draftKeyPrefix + (chat.activeId || newDraftSlot);
   const visibleDraft = useRef(null);
   visibleDraft.current = { key: draftKey, text, attachments, references };
-  const syncConversationScroll = useCallback(() => {
-    const el = scroll.current;
-    if (!el) return;
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 110;
-    if (atBottom) scrollingToBottom.current = false;
-    if (!scrollingToBottom.current) follow.current = atBottom;
-    setShowScrollToBottom(!atBottom);
-    const threshold = el.getBoundingClientRect().top + 96;
-    const questionCards = el.querySelectorAll('.message.user[data-outline-message="true"]');
-    let currentQuestion = questionCards.length
-      ? Number(questionCards[0].dataset.messageIndex)
-      : null;
-    for (const item of questionCards) {
-      if (item.getBoundingClientRect().top > threshold) break;
-      currentQuestion = Number(item.dataset.messageIndex);
-    }
-    if (currentQuestion !== null) setActiveOutlineIndex(currentQuestion);
-  }, []);
-  const scrollConversationToBottom = useCallback(() => {
-    const el = scroll.current;
-    if (!el) return;
-    scrollingToBottom.current = true;
-    follow.current = true;
-    el.scrollTo({
-      top: el.scrollHeight,
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-    });
-    setShowScrollToBottom(false);
-  }, []);
-  const jumpToQuestion = useCallback((messageIndex) => {
-    const el = scroll.current;
-    const target = el?.querySelector(
-      `.message.user[data-message-index="${messageIndex}"]`,
-    );
-    if (!el || !target) return;
-    scrollingToBottom.current = false;
-    follow.current = false;
-    setActiveOutlineIndex(messageIndex);
-    const top = Math.max(
-      0,
-      target.getBoundingClientRect().top -
-        el.getBoundingClientRect().top +
-        el.scrollTop -
-        16,
-    );
-    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? "auto"
-      : "smooth";
-    if (typeof el.scrollTo === "function") el.scrollTo({ top, behavior });
-    else el.scrollTop = top;
-  }, []);
   const approvalOwner = realChat.user?.isGuest ? "guest" : realChat.user?.id;
   const { readOptions: readApproval, saveOptions: saveApproval } = useComposerOptions(approvalOwner);
   const approvalScope = chat.activeId
@@ -1103,11 +1060,8 @@ export default function App() {
     sidebarWidth,
   ]);
   useEffect(() => {
-    if (follow.current && scroll.current) {
+    if (follow.current && scroll.current)
       scroll.current.scrollTop = scroll.current.scrollHeight;
-      setShowScrollToBottom(false);
-    }
-    syncConversationScroll();
   }, [
     chat.activeId,
     chat.session?.messages?.length,
@@ -1115,16 +1069,7 @@ export default function App() {
     chat.live.thinking,
     chat.busy,
     runAlertKeys,
-    syncConversationScroll,
   ]);
-  useEffect(() => {
-    const el = scroll.current;
-    const content = el?.querySelector(".message-column");
-    if (!el || !content || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(syncConversationScroll);
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [chat.activeId, syncConversationScroll]);
   useEffect(() => {
     const keyboard = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -1568,6 +1513,7 @@ export default function App() {
     }));
   }, [chat.activeId, chat.projectId]);
   const messages = chat.session?.messages || [];
+<<<<<<< HEAD
   const questionMessages = messages.flatMap((message, index) =>
     message.role === "user" &&
     !confirmationCaption(message, messages[index - 1]) &&
@@ -1576,6 +1522,10 @@ export default function App() {
       : [],
   );
   const questionMessageIndices = new Set(questionMessages.map((message) => message.index));
+=======
+  // Stored index of messages[0]; artifacts name messages by that index.
+  const messageBase = messageOffset(chat.session);
+>>>>>>> fix/kimi-merge-clean
   const conversationStarted = Boolean(
     chat.activeId && chat.session?.id === chat.activeId &&
     (messages.length || chat.busy || sidebarArtifacts.length || conversationRuns.length),
@@ -2492,6 +2442,7 @@ export default function App() {
       <main
         className={`conversation-main ${!chat.activeId ? "empty-conversation" : ""}`}
       >
+<<<<<<< HEAD
         {chat.activeId ? (
           <div
             className="message-scroll"
@@ -2504,6 +2455,22 @@ export default function App() {
             <div className="message-column">
               {!chat.session && !chat.error ? (
                 <div className="loading-session">正在恢复对话…</div>
+=======
+        {isViewingScheduled && activeSessionSummary?.taskId ? (
+          <div className="scheduled-context-banner" role="region" aria-label={displayCopy("定时任务信息")}>
+            <div className="scheduled-context-meta">
+              <HarnessIcon name="clock" size={14} />
+              <b data-i18n-skip={activeScheduleJob?.name || activeSessionSummary.title ? "" : undefined}>
+                {activeScheduleJob?.name || activeSessionSummary.title || "AI 定时任务"}
+              </b>
+              {activeScheduleJob?.cron || activeScheduleJob?.intervalSec ? (
+                <span>
+                  · {activeScheduleJob.cron || uiText(
+                    `每 ${scheduleMinutes} 分钟`,
+                    `Every ${scheduleMinutes} ${scheduleMinutes === 1 ? "minute" : "minutes"}`,
+                  )}
+                </span>
+>>>>>>> fix/kimi-merge-clean
               ) : null}
               {activeScheduleJob?.sessionMode === "fixed" ? <span>· 固定同一会话</span> : null}
             </div>
@@ -2578,7 +2545,6 @@ export default function App() {
                     key={index}
                     className={`message ${message.role}`}
                     data-message-index={index}
-                    data-outline-message={questionMessageIndices.has(index) ? "true" : undefined}
                   >
                     {message.role === "assistant" ? (
                       <AssistantTurn
@@ -2786,6 +2752,7 @@ export default function App() {
                     ?.focus();
                 }}
               />
+<<<<<<< HEAD
             </div>
             {showScrollToBottom ? (
               <div className="scroll-to-bottom-wrap">
@@ -2805,34 +2772,12 @@ export default function App() {
               </div>
             ) : null}
           </div>
+=======
+          </MessageHistory>
+>>>>>>> fix/kimi-merge-clean
         ) : (
           <HomeWelcome />
         )}
-        {chat.activeId && questionMessages.length > 1 ? (
-          <nav className="conversation-outline" aria-label="本会话问题目录">
-            <div className="conversation-outline-list">
-              {questionMessages.map((question) => {
-                const label = question.text || "图片或附件";
-                const shortLabel = label.length > 180
-                  ? `${label.slice(0, 180)}…`
-                  : label;
-                return (
-                  <button
-                    key={question.index}
-                    type="button"
-                    className={`conversation-outline-item ${activeOutlineIndex === question.index ? "is-active" : ""}`}
-                    aria-label={`定位到问题：${shortLabel}`}
-                    title={shortLabel}
-                    onClick={() => jumpToQuestion(question.index)}
-                  >
-                    <span className="conversation-outline-tick" aria-hidden="true" />
-                    <span className="conversation-outline-label">{shortLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </nav>
-        ) : null}
         <div className="composer-region">
           <div className="composer-column">
             {chat.error && !(chat.generation?.failure && chat.error === chat.generation.error) ? (
@@ -3054,6 +2999,7 @@ export default function App() {
                       })}
                     </div>
                   ) : null}
+<<<<<<< HEAD
                   <textarea
                     ref={input}
                     aria-label="消息"
@@ -3084,6 +3030,19 @@ export default function App() {
                             ),
                       );
                       resizeComposerInput();
+=======
+                  <ReferenceInput
+                    ref={referenceInput}
+                    editorRef={input}
+                    projectId={chat.projectId}
+                    text={text}
+                    references={references}
+                    mention={mention}
+                    onMentionChange={setMention}
+                    onChange={({ text: nextText, references: nextReferences }) => {
+                      setText(nextText);
+                      setReferences(nextReferences);
+>>>>>>> fix/kimi-merge-clean
                     }}
                     onError={(message) => chat.setError(message)}
                     issueId={chat.issueId}

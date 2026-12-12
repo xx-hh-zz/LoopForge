@@ -32,6 +32,7 @@ type assistantConversation = domain.AssistantSession
 const assistantRequestBodyLimit = 32 << 20
 
 type assistantDraft struct {
+<<<<<<< HEAD
 	Tool      string                   `json:"tool"`
 	Path      map[string]any           `json:"path,omitempty"`
 	Query     map[string]any           `json:"query,omitempty"`
@@ -41,6 +42,21 @@ type assistantDraft struct {
 	Warnings  []string                 `json:"warnings,omitempty"`
 	SaveError string                   `json:"saveError,omitempty"`
 	Review    *assistantApprovalReview `json:"review,omitempty"`
+=======
+	Tool      string          `json:"tool"`
+	Path      map[string]any  `json:"path,omitempty"`
+	Query     map[string]any  `json:"query,omitempty"`
+	Body      json.RawMessage `json:"body,omitempty"`
+	Saved     bool            `json:"saved,omitempty"`
+	Auto      bool            `json:"auto,omitempty"`
+	Warnings  []string        `json:"warnings,omitempty"`
+	SaveError string          `json:"saveError,omitempty"`
+	// Result is the response body of an executed draft (not persisted).
+	Result string                   `json:"-"`
+	Review *assistantApprovalReview `json:"review,omitempty"`
+	// Proposal marks a draft the assistant offers on its own to hand work to a
+	// LOOP; Decision is the server-recorded answer to it.
+>>>>>>> fix/kimi-merge-clean
 	Proposal *assistantProposal `json:"proposal,omitempty"`
 	Decision string             `json:"decision,omitempty"`
 }
@@ -84,6 +100,8 @@ type assistantRequest struct {
 	// roles are the project's roles plus shared roles mentioned in the
 	// conversation; each is written to the CLI home as a native subagent.
 	roles []roleSubagent
+	// skills are skills mentioned in the conversation, written to the CLI
+	// home with the project's skills even when they are shared.
 	skills           []domain.SkillDefinition
 	attachmentIDs    map[string]bool
 	attachmentOwners map[string]int64
@@ -121,14 +139,15 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		c.JSON(401, gin.H{"error": "请先登录后使用 AI 助手"})
 		return
 	}
-	
 	stored, ok := h.repo.User(current.ID)
 	if !ok {
+<<<<<<< HEAD
 		c.JSON(400, gin.H{"error": "获取用户信息失败，请刷新页面重新登录"})
+=======
+		c.JSON(400, gin.H{"error": "当前用户不可用"})
+>>>>>>> fix/kimi-merge-clean
 		return
 	}
-	// =================================================================
-
 	var req assistantRequest
 	if !decodeLimit(c, &req, assistantRequestBodyLimit) {
 		return
@@ -141,9 +160,12 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 	if !requireAssistantApprovalUser(c, current.ID, req.ApprovalUserID) {
 		return
 	}
+<<<<<<< HEAD
 	req.Executor = assistantExecutor(req.Executor)
 	req.Model = assistantRequestModel(req.Executor, req.Model)
 
+=======
+>>>>>>> fix/kimi-merge-clean
 	if len(req.Messages) == 0 {
 		c.JSON(400, gin.H{"error": "请提供对话消息"})
 		return
@@ -225,7 +247,8 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 			}
 		}
 	} else {
-		old, _ := h.repo.AssistantSession(ownerID, req.SessionID)
+		// Generations stamp their question before this point; a direct chat
+		// call stamps it here so personal messages also carry a send time.
 		for i := len(old.Messages); i < len(req.Messages); i++ {
 			if req.Messages[i].Role == "user" && req.Messages[i].CreatedAt.IsZero() {
 				req.Messages[i].CreatedAt = time.Now().UTC()
@@ -250,22 +273,6 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		}
 		req.Model = selected
 	}
-	// req.Model = assistantAllowedUserModel(req.Model, catalog, user)
-
-	// 🚨 强行截胡，如果包含 deepseek 或 kimi，绝不让下面的降级逻辑改变它的前缀
-	if strings.Contains(req.Model, "deepseek") || strings.Contains(req.Executor, "dsh") {
-		if !strings.Contains(req.Model, ":") {
-			req.Model = "deepseek:" + req.Model
-		}
-	} else if strings.Contains(req.Model, "kimi") {
-		if !strings.Contains(req.Model, ":") {
-			req.Model = "kimi:" + req.Model
-		}
-	} else {
-		req.Model = assistantAllowedUserModel(req.Model, catalog, user)
-	}
-
-
 	cliEngine, _ = assistantModelEngine(req.Model)
 	req.Executor = cliEngine
 	cliModel, err := h.resolveAssistantTurnModel(c.Request.Context(), user, req.Model, req.Effort, loginRunner)
@@ -594,6 +601,8 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 			}
 			cliRoot = nativeSession.root
 		}
+		// A conversation stays on one CLI. A mismatch is a transcript from
+		// before that rule, and it starts a fresh CLI session.
 		turnEngine, _ := assistantModelEngine(req.Model)
 		if nativeSession == nil {
 			if state := readAssistantEngineState(cliRoot); state.Engine != turnEngine || state.HistoryRevision != savedConversation.HistoryRevision {
@@ -893,6 +902,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		if term, ok := toolSession.takeFinal(); ok && term.Assistant != nil {
 			reply = *term.Assistant
 		} else if cand, ok := recoverNativeAssistantReply(raw, req.ProjectID); err == nil && ok && len(cand.Drafts) == 0 {
+			// A completed conversational answer needs no terminal tool call.
 			reply = cand
 		} else {
 			if cand, ok := recoverNativeAssistantReply(raw, req.ProjectID); ok && !hasRecoveredReply {
@@ -954,8 +964,16 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 			emit("flush", nil)
 		}
 		reply.Message = redactAssistantSecrets(reply.Message, user)
+<<<<<<< HEAD
+=======
+		reply.Message = maskProjectSecrets(reply.Message, toolSession.projectSecrets())
+		// Join every streamed paragraph before slides and path cleanup, so a
+		// result that only repeats the last paragraph cannot replace them.
+>>>>>>> fix/kimi-merge-clean
 		activityEvents := activity.forUser(user)
 		reply.Message = assistantVisibleReply(reply.Message, activityEvents)
+		// Shared turns run in the conversation's own CLI root; keep their media
+		// with the storage owner so every member can open it from the transcript.
 		mediaRoot, mediaOwner := cliRoot, user.ID
 		if nativeSession != nil {
 			mediaOwner = ownerID
@@ -1051,6 +1069,7 @@ func (h *assistantHandlers) chat(c *gin.Context) {
 		c.JSON(200, reply)
 		return
 	}
+
 }
 
 func (h *assistantHandlers) resolvedSourceRoot() string {
@@ -1064,6 +1083,9 @@ func (h *assistantHandlers) resolvedSourceRoot() string {
 	return sourceRoot
 }
 
+// assistantModeTurnReminder 每轮用户提示词里显式钉住当前审批模式。
+// CLI 会话通过 --resume 续跑时可能沿用首回合的系统提示词，中途切换
+// 审批模式必须靠每轮提醒生效。
 func assistantModeTurnReminder(mode string) string {
 	switch mode {
 	case AssistantApprovalAuto:
@@ -1084,8 +1106,8 @@ func (h *assistantHandlers) turnPromptWithBudget(req assistantRequest, sourceRoo
 		return h.sopDesignerTurnPromptWithBudget(req, resume, maxRunes, maxMessageRunes)
 	}
 	context := assistantTurnContext(req)
-	budget := assistantPromptBudget()
 	if resume {
+<<<<<<< HEAD
 		head := context + assistantUnfinishedTurnNote(req.Messages) + "\n用户：\n"
 		tail := lastAssistantUserContent(req.Messages)
 		limit := budget - len(head) - len(tail)
@@ -1097,6 +1119,9 @@ func (h *assistantHandlers) turnPromptWithBudget(req assistantRequest, sourceRoo
 			steer = assistantTruncate(steer, limit)
 		}
 		return head + steer + tail
+=======
+		return context + assistantUnfinishedTurnNote(req.Messages, req.language) + req.language.Text("\n用户：\n", "\nUser:\n") + assistantSteerPrefix(req.Messages, req.language) + lastAssistantUserContent(req.Messages)
+>>>>>>> fix/kimi-merge-clean
 	}
 	sourceInfo := req.language.Text("源码快照未配置，不得声称已阅读代码。", "No source snapshot is configured. Do not claim to have read the code.")
 	if files, err := assistantSourceFiles(sourceRoot); err == nil {
@@ -1106,6 +1131,7 @@ func (h *assistantHandlers) turnPromptWithBudget(req assistantRequest, sourceRoo
 		}
 		sourceInfo = req.language.Text("当前版本源码文件列表仅作参考：", "Source file list for the current version, for reference only: ") + string(data)
 	}
+<<<<<<< HEAD
 	history := assistantPromptMessages(req.Messages)
 	limit := budget - len(sourceInfo) - len(context) - len("对话：\n") - 512
 	for attempt := 0; attempt < 4; attempt++ {
@@ -1126,6 +1152,10 @@ func (h *assistantHandlers) turnPromptWithBudget(req assistantRequest, sourceRoo
 	kept, digest := fitAssistantHistory(history, assistantPromptBudgetFloor)
 	data, _ := json.Marshal(kept)
 	return sourceInfo + "\n" + context + "\n" + digest + "对话：\n" + string(data)
+=======
+	history := formatAssistantHistoryForPrompt(req.Messages, maxRunes, maxMessageRunes, req.language)
+	return sourceInfo + "\n" + context + req.language.Text("\n对话：\n", "\nConversation:\n") + history
+>>>>>>> fix/kimi-merge-clean
 }
 
 func lastAssistantUserContent(messages []assistantMessage) string {
@@ -1137,7 +1167,14 @@ func lastAssistantUserContent(messages []assistantMessage) string {
 	return ""
 }
 
+<<<<<<< HEAD
 func assistantSteerPrefix(messages []assistantMessage) string {
+=======
+// A steered follow-up resumes the CLI session, which only receives the new
+// user line. Repeat the paragraph already shown so the new direction is
+// applied to that text instead of an earlier turn.
+func assistantSteerPrefix(messages []assistantMessage, lang ...locale.Language) string {
+>>>>>>> fix/kimi-merge-clean
 	if len(messages) < 2 {
 		return ""
 	}
@@ -1165,8 +1202,12 @@ func assistantSteerPrefix(messages []assistantMessage) string {
 	return "上一轮回复已中断。下面是中断前已经写给用户的内容，请在此基础上按新要求继续，不要丢弃已完成的结论，也不要原样重写：\n" + text + "\n\n新的要求：\n"
 }
 
+<<<<<<< HEAD
 func assistantAttachmentTurnNote(messages []assistantMessage) string {
 	var latest []domain.AssistantAttachment
+=======
+func assistantLatestUserAttachments(messages []assistantMessage) []domain.AssistantAttachment {
+>>>>>>> fix/kimi-merge-clean
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == "user" {
 			return messages[i].Attachments
@@ -1197,6 +1238,10 @@ func assistantAttachmentTurnNote(messages []assistantMessage, lang ...locale.Lan
 
 const (
 	assistantMaxBatch = 1
+	// assistantMCPCallTimeout bounds one HTTP call to a user MCP server so a
+	// dead server cannot hang a tool call. Turns themselves have no time
+	// limit, like the Codex and Claude Code CLIs: they end when the CLI
+	// finishes or the user stops them.
 	assistantMCPCallTimeout = 60 * time.Minute
 )
 
@@ -1374,6 +1419,8 @@ func assistantSystemPromptText() string {
 	}, "\n")
 }
 
+// assistantSystemPromptForMode 按审批模式切换写入协议：confirm 走草稿，
+// assisted 独立审查 + 未批准转草稿，auto 全部直执一次完成。
 func assistantSystemPromptForMode(mode string) string {
 	switch mode {
 	case AssistantApprovalAuto:
@@ -1397,6 +1444,7 @@ func assistantSystemPromptForMode(mode string) string {
 
 func parseAssistantReply(raw, projectID string) (assistantReply, error) {
 	var reply assistantReply
+	// CodeBuddy versions emit either one result object or an event array.
 	var events []struct {
 		Type    string `json:"type"`
 		Result  string `json:"result"`
@@ -1598,6 +1646,9 @@ func assistantPathParamNames(path string) []string {
 	return names
 }
 
+// Models often read baseBranch as "branch to start from" and fill in master.
+// Starting from the configured main branch is exactly what an empty selection
+// means, so rewrite generic main-branch names instead of failing on confirm.
 func normalizeAssistantIssueBranchDraft(tool string, raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 || (tool != "issues_save" && tool != "issues_import_tapd") {
 		return raw
@@ -1699,6 +1750,10 @@ type assistantCLIRequest struct {
 	ReviewOnly                                     bool
 	Native                                         bool
 	MCPConfig, Settings                            string
+<<<<<<< HEAD
+=======
+	// OnUsage receives this invocation's usage once, excluding prior session turns.
+>>>>>>> fix/kimi-merge-clean
 	OnUsage func(domain.TokenUsage)
 }
 
@@ -1725,7 +1780,11 @@ func runAssistantCLI(ctx context.Context, req assistantCLIRequest, user domain.U
 	}
 	attempt := assistantDiagnosticsFrom(ctx).begin(engine, engineModel, req.Resume, user)
 	defer func() { attempt.finish(returnedErr) }()
+<<<<<<< HEAD
 	if engine != assistantEngineCodeBuddy && ((req.ReportOnly && engine != runtime.AgentCLIKimi) || (!req.Native && !req.ReviewOnly)) {
+=======
+	if engine != assistantEngineCodeBuddy && !req.Native && !req.ReviewOnly {
+>>>>>>> fix/kimi-merge-clean
 		return "", "", errAssistantEngineUnsupported
 	}
 	var bin string
@@ -2034,6 +2093,8 @@ func assistantUsageReported(u domain.TokenUsage) bool {
 	return u.InputTokens > 0 || u.OutputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 || u.TotalTokens > 0 || u.ReasoningTokens > 0 || u.CostUSD > 0
 }
 
+// assistantTurnUsage sums the usage of every CLI invocation behind one reply
+// (protocol retries and session restarts included).
 type assistantTurnUsage struct {
 	mu    sync.Mutex
 	total domain.TokenUsage
@@ -2075,8 +2136,12 @@ func (t *assistantTurnUsage) snapshot() *domain.TokenUsage {
 	return &out
 }
 
+// errAssistantCredentialRejected means CodeBuddy answered the turn with an
+// authorization failure instead of model output; retrying cannot help.
 var errAssistantCredentialRejected = errors.New("CodeBuddy 拒绝了你的 API Key（401/403）：请在「个人配置 → CodeBuddy API Key」确认网络环境与创建 Key 的站点一致，且填的是 CodeBuddy 的 Key，而不是 DeepSeek、OpenAI 等第三方模型的 Key")
 
+// isCredentialRejection reports whether an assistant text block is the bare
+// HTTP auth failure CodeBuddy emits in place of a reply.
 func isCredentialRejection(text string) bool {
 	text = strings.TrimSpace(text)
 	return len(text) < 120 && (strings.HasPrefix(text, "401 ") || strings.HasPrefix(text, "403 ") || text == "401" || text == "403")
@@ -2101,6 +2166,8 @@ func decodeAssistantCLIResult(final string, resultError bool, processErr error, 
 		return "", fmt.Errorf("%w%s", errAssistantMissingResult, msg)
 	}
 	if resultError {
+		// CodeBuddy often sets is_error on max-turns / envelope warnings while
+		// still returning the assistant JSON the control plane needs.
 		if _, ok := recoverAssistantProtocol(final, ""); !ok {
 			return "", fmt.Errorf("CLI 本轮未完成：%s", truncateRunes(final, 500))
 		}
@@ -2124,6 +2191,15 @@ func prepareAssistantCommand(opts assistantCommandOpts) (runtime.CommandSpec, er
 	if sys == "" {
 		sys = assistantSystemPromptText()
 	}
+<<<<<<< HEAD
+=======
+	workspace := opts.Workspace && !opts.ReviewOnly && !opts.ReportOnly
+	if workspace {
+		sys += "\n\n" + runtime.CodeBuddyBackgroundAgentInstructions
+	}
+	// Use the CLI's unlimited value; omitting the flag retains a finite default.
+	// A turn has no deadline; explicit cancellation still stops execution.
+>>>>>>> fix/kimi-merge-clean
 	args := []string{"-p", "--max-turns", nativeAssistantUnlimitedTurns, "--system-prompt", sys, "--output-format", "stream-json", "--include-partial-messages", "--mcp-config", opts.Config}
 	if strings.TrimSpace(opts.Settings) != "" {
 		args = append(args, "--settings", opts.Settings)
@@ -2140,6 +2216,7 @@ func prepareAssistantCommand(opts assistantCommandOpts) (runtime.CommandSpec, er
 		return runtime.CommandSpec{}, err
 	}
 	if opts.ReviewOnly {
+		// Reviewers have no tools, MCP gateway, project settings or persistent history.
 		command.Argv = replaceArgValue(command.Argv, "--tools", "")
 		command.Argv = replaceArgValue(command.Argv, "--max-turns", "1")
 		command.Argv = replaceArgValue(command.Argv, "--setting-sources", "")

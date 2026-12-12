@@ -156,7 +156,15 @@ func (h *usersHandlers) resetPlatformAccountPassword(c *gin.Context) {
 	c.JSON(http.StatusOK, account)
 }
 
+<<<<<<< HEAD
 func (h *usersHandlers) deletePlatformAccount(c *gin.Context) {
+=======
+// setPlatformAccountDisabled 停用 or 启用 an account. A disabled account
+// cannot sign in and its sessions and API tokens stop working at once; its
+// data is kept. Administrators cannot disable themselves or the last
+// administrator who can still sign in.
+func (h *usersHandlers) setPlatformAccountDisabled(c *gin.Context) {
+>>>>>>> fix/kimi-merge-clean
 	if !h.platformAdminWrite(c) {
 		return
 	}
@@ -165,6 +173,7 @@ func (h *usersHandlers) deletePlatformAccount(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "valid user id is required"})
 		return
 	}
+<<<<<<< HEAD
 	actor, ok := h.requestUser(c.Request, true)
 	if !ok || actor.ID == id {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "不能删除当前登录的管理员账号"})
@@ -202,6 +211,56 @@ func (h *usersHandlers) deletePlatformAccount(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true, "userId": id})
+=======
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input struct {
+		Disabled *bool `json:"disabled"`
+	}
+	if c.ShouldBindJSON(&input) != nil || input.Disabled == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "disabled is required"})
+		return
+	}
+	accounts, err := h.repo.ListPlatformAccounts()
+	if err != nil {
+		respond(c, err)
+		return
+	}
+	var target *repo.PlatformAccount
+	activeAdmins := 0
+	for i := range accounts {
+		if accounts[i].UserID == id {
+			target = &accounts[i]
+		}
+		if accounts[i].Admin && !accounts[i].Disabled {
+			activeAdmins++
+		}
+	}
+	lang := locale.Request(c.Request)
+	if target == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": lang.Text("账号不存在", "Account not found.")})
+		return
+	}
+	actor, _ := h.requestUser(c.Request, true)
+	if *input.Disabled {
+		if actor != nil && (actor.ID == id || actor.LoginName == target.LoginName) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("不能停用自己的账号", "You cannot disable your own account.")})
+			return
+		}
+		if target.Admin && !target.Disabled && activeAdmins <= 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": lang.Text("这是最后一个可用的平台管理员，不能停用", "Cannot disable the last active platform administrator.")})
+			return
+		}
+	}
+	by := ""
+	if actor != nil {
+		by = actor.LoginName
+	}
+	if _, err := h.repo.SetUserDisabled(id, *input.Disabled, by); err != nil {
+		respond(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, h.platformAccount(id))
+>>>>>>> fix/kimi-merge-clean
 }
 
 var sharedModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
@@ -276,7 +335,6 @@ func (h *usersHandlers) platformCodeBuddyKey(c *gin.Context) {
 		if !h.platformAdminWrite(c) {
 			return
 		}
-		// 🚨 修复：这里不要 provider，直接清理 CodeBuddy Key
 		if err := h.repo.ClearPlatformCodeBuddyKey(); err != nil {
 			respond(c, err)
 			return
@@ -331,122 +389,4 @@ func (h *usersHandlers) savePlatformCodeBuddyKey(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, h.repo.PlatformCodeBuddyKeyStatus())
-}
-
-
-// ==========================================
-// 新增：管理员配置 Kimi / DeepSeek 共享 Key 的接口
-// ==========================================
-
-type platformKimiKeyResponse struct {
-	repo.PlatformKimiKeyStatus
-	Catalog []assistantModel `json:"catalog"`
-}
-
-func (h *usersHandlers) platformKimiKey(c *gin.Context) {
-	switch c.Request.Method {
-	case http.MethodGet:
-		if !h.isPlatformAdmin(c.Request) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "只有平台管理员可以查看共享 Key"})
-			return
-		}
-		provider := normalizeKimiProvider(c.Query("provider"))
-		status := h.repo.PlatformKimiKeyStatus(provider)
-		c.JSON(http.StatusOK, platformKimiKeyResponse{PlatformKimiKeyStatus: status})
-	case http.MethodPut:
-		h.savePlatformKimiKey(c)
-	case http.MethodDelete:
-		if !h.platformAdminWrite(c) {
-			return
-		}
-		// 🚨 修复：在这里定义并使用 provider
-		provider := normalizeKimiProvider(c.Query("provider"))
-		if err := h.repo.ClearPlatformKimiKey(provider); err != nil {
-			respond(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, h.repo.PlatformKimiKeyStatus(provider))
-	default:
-		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "method not allowed"})
-	}
-}
-
-func (h *usersHandlers) savePlatformKimiKey(c *gin.Context) {
-	if !h.platformAdminWrite(c) {
-		return
-	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
-	var input struct {
-		Provider string   `json:"provider"`
-		APIKey   string   `json:"apiKey"`
-		BaseURL  string   `json:"baseUrl"`
-		Models   []string `json:"models"`
-	}
-	if c.ShouldBindJSON(&input) != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid shared key request"})
-		return
-	}
-	provider := normalizeKimiProvider(input.Provider)
-	
-	key := strings.TrimSpace(input.APIKey)
-	if len(key) > 4096 || strings.ContainsAny(key, " \t\r\n") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "API Key 格式不正确"})
-		return
-	}
-	
-	// 默认使用 Kimi 官方 API 地址
-	baseURL := strings.TrimSpace(input.BaseURL)
-	if baseURL == "" {
-		if provider == "deepseek" {
-			baseURL = "https://api.deepseek.com/v1"
-		} else {
-			baseURL = "https://api.moonshot.cn/v1"
-		}
-	}
-
-	var models []string
-	seen := map[string]bool{}
-	for _, raw := range input.Models {
-		id := strings.TrimSpace(raw)
-		if id == "" || seen[id] {
-			continue
-		}
-		// 复用现有的模型正则校验
-		if !sharedModelPattern.MatchString(id) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "模型 ID 格式不正确：" + id})
-			return
-		}
-		seen[id] = true
-		models = append(models, id)
-	}
-	if len(models) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请至少选择一个允许使用的模型"})
-		return
-	}
-	
-	var actorID int64
-	if current, ok := h.requestUser(c.Request, true); ok {
-		actorID = current.ID
-	}
-	
-	// 调用我们在 repo 层写好的保存方法
-	err := h.repo.SetPlatformKimiKey(repo.PlatformKimiKeyUpdate{
-		Provider: provider,
-		APIKey:   key,
-		BaseURL:  baseURL,
-		Models:   models,
-	}, actorID)
-	
-	if err != nil {
-		respond(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, h.repo.PlatformKimiKeyStatus(provider))
-}
-
-func normalizeKimiProvider(provider string) string {
-	if strings.EqualFold(strings.TrimSpace(provider), "deepseek") {
-		return "deepseek"
-	}
-	return "kimi"
 }

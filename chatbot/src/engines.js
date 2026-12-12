@@ -61,8 +61,13 @@ export const engineModels = (models, engine) =>
 // Mirrors assistantEngineMissingKey in internal/httpapi/assistant_engines.go;
 // credentialHint turns it into a "去配置" button.
 export function engineMissingKeyMessage(engine) {
+<<<<<<< HEAD
   if (engine.id === defaultEngine) return "【useChat.js】请先在个人配置中配置自己的 CodeBuddy API Key";
   return `请先在个人配置中配置 ${engine.name} API Key 后再使用 ${engine.name} 模型`;
+=======
+  if (engine.id === defaultEngine) return uiText("请先在个人配置中配置自己的 CodeBuddy API Key", "Configure your CodeBuddy API Key in Personal settings first");
+  return uiText(`请先在个人配置中配置 ${engine.name} API Key 后再使用 ${engine.name} 模型`, `Configure your ${engine.name} API Key in Personal settings before using ${engine.name} models`);
+>>>>>>> fix/kimi-merge-clean
 }
 
 const executorLabels = new Map(EXECUTORS.map(({ id, label }) => [id, label]));

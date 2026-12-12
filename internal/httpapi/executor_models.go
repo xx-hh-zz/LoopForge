@@ -249,6 +249,22 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 		catalogs[id] = catalog
 		models, _ := assistantDiscoveredModelsFor(c.Request.Context(), user, engine)
 		if len(models) == 0 {
+			if engine == runtime.AgentCLIKimi {
+				if shared, ok := h.repo.SharedKeyByProvider("kimi"); ok && len(shared.Models) > 0 {
+					catalog.Source = "platform_shared"
+					catalog.Configured = true
+					catalog.Models = make([]executorModelInfo, 0, len(shared.Models))
+					for _, modelID := range shared.Models {
+						catalog.Models = append(catalog.Models, executorModelInfo{
+							ID:     modelID,
+							Name:   modelID,
+							Family: assistantModelFamily(modelID, engine),
+						})
+					}
+					catalogs[id] = catalog
+					continue
+				}
+			}
 			if engine != assistantEngineCodeBuddy && !assistantUsesBuiltinModels(user, engine) {
 				catalog.Models = []executorModelInfo{}
 				catalogs[id] = catalog

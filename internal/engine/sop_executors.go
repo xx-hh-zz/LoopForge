@@ -9,6 +9,7 @@ import (
 	"agentflow/internal/domain"
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
 )
 
 type SOPExecutorRequirement struct {
@@ -26,6 +27,7 @@ type sopExecutorAccess struct {
 	usesRunner      bool
 	execution       domain.TelemetryContext
 	sharedCodeBuddy bool
+	sharedKimi      bool
 }
 
 func (e *Engine) sopExecutorAccess(ec domain.TelemetryContext) sopExecutorAccess {
@@ -35,9 +37,16 @@ func (e *Engine) sopExecutorAccess(ec domain.TelemetryContext) sopExecutorAccess
 func newSOPExecutorAccess(s *repo.Store, ec domain.TelemetryContext) sopExecutorAccess {
 	user, _ := s.User(ec.ResponsibleUserID)
 	runner, _ := s.Runner(ec.ExecutionRunnerID)
+	sharedKimi := false
+	if s != nil && ec.ResponsibleUserID > 0 {
+		if key, ok := s.SharedKeyByProvider("kimi"); ok && strings.TrimSpace(key.APIKey) != "" && len(key.Models) > 0 {
+			sharedKimi = true
+		}
+	}
 	return sopExecutorAccess{
 		user: user, runner: runner, usesRunner: ec.ExecutionRunnerID != "", execution: ec,
 		sharedCodeBuddy: resolveCodeBuddyCredential(s, user.ID).Sponsored,
+		sharedKimi:      sharedKimi,
 	}
 }
 
@@ -129,6 +138,9 @@ func (a sopExecutorAccess) credentialSource(kind string) string {
 		return "personal"
 	}
 	if kind == "codebuddy" && a.sharedCodeBuddy {
+		return "platform_shared"
+	}
+	if (kind == "kimi" || kind == runtime.AgentCLIKimi) && a.sharedKimi {
 		return "platform_shared"
 	}
 	return ""

@@ -5,17 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-<<<<<<< HEAD
-	"reflect"
-	"strings"
-	"testing"
-
-	"agentflow/internal/domain"
-	"agentflow/internal/repo"
-	"agentflow/internal/runtime"
-
-	"github.com/gin-gonic/gin"
-=======
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -23,7 +12,6 @@ import (
 
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
->>>>>>> fix/kimi-merge-clean
 )
 
 func TestAssistantModelPickerOmitsCodeBuddyCLIDefault(t *testing.T) {
@@ -55,50 +43,6 @@ func TestAssistantModelPickerOmitsCodeBuddyCLIDefault(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
-func TestAssistantModelsUseSharedKimiDatabaseAllowList(t *testing.T) {
-	h, user := workbenchFixture(t)
-	user.AgentCLICredentials = map[string]domain.AgentCLICredential{
-		runtime.AgentCLIKimi: {Models: []domain.CLIModel{{ID: "kimi-for-coding-highspeed"}}},
-	}
-	if err := h.repo.PutUser(user); err != nil {
-		t.Fatal(err)
-	}
-	user, _ = h.repo.UserByLoginName(user.LoginName)
-	if err := h.repo.SetPlatformKimiKey(repo.PlatformKimiKeyUpdate{
-		Provider: "kimi", APIKey: "shared-secret", BaseURL: "https://api.moonshot.cn/v1",
-		Models: []string{"kimi-k3.1-pro", "kimi-k2.6"},
-	}, 0); err != nil {
-		t.Fatal(err)
-	}
-	stubCLIModelDiscovery(t)
-	c, rec := workbenchContext(user, http.MethodGet, "/api/assistant/models", bytes.NewBuffer(nil))
-	h.models(c)
-	var catalog assistantModelCatalog
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &catalog) != nil {
-		t.Fatalf("model picker: %d %s", rec.Code, rec.Body)
-	}
-	var kimi []assistantModel
-	for _, model := range catalog.Models {
-		if model.Engine == runtime.AgentCLIKimi {
-			kimi = append(kimi, model)
-		}
-	}
-	if len(kimi) != 2 || !assistantCatalogLists(catalog, "kimi:k3.1-pro") || !assistantCatalogLists(catalog, "kimi:kimi-k2.6") ||
-		strings.Contains(rec.Body.String(), "highspeed") || strings.Contains(rec.Body.String(), "k3-256k") {
-		t.Fatalf("shared Kimi picker models = %+v; response=%s", kimi, rec.Body)
-	}
-	if strings.Contains(rec.Body.String(), "shared-secret") {
-		t.Fatal("model catalog leaked the shared key")
-	}
-	c, rec = workbenchContext(user, http.MethodGet, "/api/assistant/models?executor=kimi", bytes.NewBuffer(nil))
-	h.models(c)
-	var providerCatalog assistantModelCatalog
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &providerCatalog) != nil ||
-		len(providerCatalog.Models) != 2 || providerCatalog.Models[0].ID != "kimi-k3.1-pro" ||
-		providerCatalog.Models[1].ID != "kimi-k2.6" || strings.Contains(rec.Body.String(), "highspeed") {
-		t.Fatalf("shared Kimi provider catalog: %d %s", rec.Code, rec.Body.String())
-=======
 func TestScopedAssistantCatalogUsesPersonalModelsAndKeepsRunnerFallbackSeparate(t *testing.T) {
 	h, owner := workbenchFixture(t)
 	efforts := []string{"low"}
@@ -239,7 +183,6 @@ func TestCodeBuddyModelPickersUseOnlyTheCurrentAccount(t *testing.T) {
 				t.Errorf("executor models = %v, want only %q", executorIDs, tc.want)
 			}
 		})
->>>>>>> fix/kimi-merge-clean
 	}
 }
 

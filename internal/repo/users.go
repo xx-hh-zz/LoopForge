@@ -57,13 +57,7 @@ const userSelectColumns = `u.id, u.staff_id, u.login_name, u.chinese_name, u.dep
 	c.gongfeng_refresh_token, c.gongfeng_token_expires_at, c.codebuddy_api_key, c.codebuddy_base_url,
 	COALESCE(c.codebuddy_internet_environment, '') AS codebuddy_internet_environment, c.codebuddy_models,
 	c.codex_api_key, c.codex_base_url, c.codex_models, c.claude_code_api_key, c.claude_code_base_url, c.claude_code_models,
-<<<<<<< HEAD
-	c.agent_cli_credentials,
-	c.kimi_api_key,
-	c.deepseek_api_key,
-=======
 	c.agent_cli_credentials, c.assistant_defaults,
->>>>>>> fix/kimi-merge-clean
 	u.created_at, u.updated_at`
 
 func (r userWithConfig) toDomain() domain.User {
@@ -273,24 +267,6 @@ func userHasConfig(user domain.User) bool {
 }
 
 type UserCredentialUpdate struct {
-<<<<<<< HEAD
-	GitToken                     string             `json:"gitToken"`
-	GitTokenClear                bool               `json:"gitTokenClear"`
-	KimiAPIKey string `json:"kimiApiKey"`
-	KimiAPIKeyClear bool `json:"kimiApiKeyClear"`
-	CodeBuddyAPIKey              string             `json:"codeBuddyApiKey"`
-	CodeBuddyAPIKeyClear         bool               `json:"codeBuddyApiKeyClear"`
-	CodeBuddyInternetEnvironment *string            `json:"codeBuddyInternetEnvironment"`
-	CodeBuddyModels              *[]domain.CLIModel `json:"codeBuddyModels"`
-	CodexAPIKey                  string             `json:"codexApiKey"`
-	CodexAPIKeyClear             bool               `json:"codexApiKeyClear"`
-	CodexBaseURL                 *string            `json:"codexBaseUrl"`
-	CodexModels                  *[]domain.CLIModel `json:"codexModels"`
-	ClaudeCodeAPIKey             string             `json:"claudeCodeApiKey"`
-	ClaudeCodeAPIKeyClear        bool               `json:"claudeCodeApiKeyClear"`
-	ClaudeCodeBaseURL            *string            `json:"claudeCodeBaseUrl"`
-	ClaudeCodeModels             *[]domain.CLIModel `json:"claudeCodeModels"`
-=======
 	AssistantDefaults            *domain.AssistantDefaults `json:"assistantDefaults"`
 	CodeBuddyAPIKey              string                    `json:"codeBuddyApiKey"`
 	CodeBuddyAPIKeyClear         bool                      `json:"codeBuddyApiKeyClear"`
@@ -306,7 +282,6 @@ type UserCredentialUpdate struct {
 	ClaudeCodeAuthMode           string                    `json:"claudeCodeAuthMode"`
 	ClaudeCodeBaseURL            *string                   `json:"claudeCodeBaseUrl"`
 	ClaudeCodeModels             *[]domain.CLIModel        `json:"claudeCodeModels"`
->>>>>>> fix/kimi-merge-clean
 	// AgentCLICredentials updates the agent CLIs by kind; absent fields keep
 	// the stored value. CodeBuddy, Codex and Claude Code stay on their own columns.
 	AgentCLICredentials map[string]AgentCLICredentialUpdate `json:"agentCliCredentials"`

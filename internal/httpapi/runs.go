@@ -243,20 +243,6 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			}
 			repositories = []domain.RepositoryContext{repositoryRunContext(repoDef)}
 		}
-<<<<<<< HEAD
-		// Agent-based generic delivery SOPs are code-context workflows. Starting
-		// one without a repository creates a valid-looking run whose first
-		// requirement/design artifacts are necessarily speculative. Reject it
-		// before the engine persists the run or creates a workspace.
-		if wf, ok := h.repo.Workflow(req.WorkflowID); ok && wf.Generic && workflowHasAgentNode(wf) && len(repositories) == 0 {
-			c.JSON(http.StatusConflict, map[string]string{
-				"error": "该 SOP 需要绑定代码仓库后才能启动",
-				"code":  "repository_required",
-			})
-			return
-		}
-		v, err := h.engine.StartWithRepositoriesContext(req.WorkflowID, req.Input, repositories, domain.TelemetryContext{ProjectID: req.ProjectID, ResponsibleUserID: responsibleUserID})
-=======
 		executionContext.KnowledgeRefs = runKnowledgeRefs
 		if scopedWorkflow {
 			executionContext.SharedScheduleID, executionContext.SharedScheduleVersion = scope.Version.ID, scope.Version.Version
@@ -280,7 +266,6 @@ func (h *runsHandlers) runs(c *gin.Context) {
 			return
 		}
 		v, err := h.engine.StartWithRepositories(r.Context(), req.WorkflowID, req.Input, repositories, executionContext)
->>>>>>> fix/kimi-merge-clean
 		if err != nil {
 			if errors.Is(err, repo.ErrWorkspaceInUse) {
 				respond(c, HTTPError{http.StatusConflict, err.Error()})
@@ -294,15 +279,6 @@ func (h *runsHandlers) runs(c *gin.Context) {
 	}
 }
 
-<<<<<<< HEAD
-func workflowHasAgentNode(wf domain.WorkflowDefinition) bool {
-	for _, node := range wf.Nodes {
-		if strings.EqualFold(strings.TrimSpace(node.Type), "agent") {
-			return true
-		}
-	}
-	return false
-=======
 func (h *runsHandlers) authorizePreflightDraft(c *gin.Context, draft *domain.WorkflowDefinition, workflowID, projectID string, stored domain.WorkflowDefinition, exists bool) bool {
 	if workflowID == "" || draft.ID != workflowID || projectID == "" ||
 		(!stored.Generic && (draft.ProjectID != projectID || (exists && stored.ProjectID != projectID))) {
@@ -339,7 +315,6 @@ func (h *runsHandlers) authorizePreflightDraft(c *gin.Context, draft *domain.Wor
 		return false
 	}
 	return true
->>>>>>> fix/kimi-merge-clean
 }
 
 func (h *runsHandlers) run(c *gin.Context) {

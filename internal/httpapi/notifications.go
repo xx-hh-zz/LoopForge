@@ -211,21 +211,6 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		if req.TenantKey != nil {
 			corp = strings.TrimSpace(*req.TenantKey)
 		}
-<<<<<<< HEAD
-		engine, modelID := assistantModelEngine(model)
-		valid := false
-		switch engine {
-		case assistantEngineCodeBuddy:
-			valid = assistantAllowedModel(model, assistantKnownCatalog()) == model
-		case runtime.AgentCLIKimi:
-			valid = assistantValidEngineModel(modelID)
-			if shared, ok := h.repo.SharedKeyByProvider("kimi"); ok {
-				_, valid = assistantSponsoredModelFor(shared.Models, modelID)
-			}
-		}
-		if !valid {
-			c.JSON(400, gin.H{"error": "请选择有效的 CodeBuddy 模型，或共享 Kimi Key 允许的 Kimi Code 模型"})
-=======
 		switch {
 		case corp == "" && old == nil:
 			c.JSON(400, gin.H{"error": "请填写钉钉企业 CorpId", "code": "tenant_required"})
@@ -262,7 +247,6 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		if !assistantModelHasEnginePrefix(model) && !codeBuddyIsDefaultModel(model) &&
 			(old == nil || old.Model != model) && !assistantCatalogLists(assistantKnownCatalog(), model) {
 			c.JSON(400, gin.H{"error": errFeatureModel.Error()})
->>>>>>> fix/kimi-merge-clean
 			return
 		}
 		bot.Model = model

@@ -259,8 +259,6 @@ func assistantEngineMissingKey(engine string) string {
 	return fmt.Sprintf("请先在个人配置中配置 %s API Key 后再使用 %s 模型", assistantEngineLabel(engine), assistantEngineLabel(engine))
 }
 
-<<<<<<< HEAD
-=======
 // addSharedAgentCLIKeys makes platform keys available to chat model discovery
 // and execution. A user's personal key always takes precedence.
 func (h *assistantHandlers) addSharedAgentCLIKeys(user domain.User) domain.User {
@@ -288,7 +286,6 @@ func (h *assistantHandlers) addSharedAgentCLIKeys(user domain.User) domain.User 
 }
 
 // assistantTurnUser checks personal credentials or the chosen runner login.
->>>>>>> fix/kimi-merge-clean
 func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, runnerLogin bool) (domain.User, string, string) {
 	engine, id := assistantModelEngine(model)
 	if engine != assistantEngineCodeBuddy {
@@ -333,9 +330,6 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 	}
 	user, shared, ok := h.assistantChatUser(stored)
 	if !ok {
-<<<<<<< HEAD
-		return stored, "", "[engines.go]请先在个人配置中配置自己的 CodeBuddy API Key"
-=======
 		if assistantModelUnspecified(model) {
 			return stored, "", errFeatureCredentials.Error()
 		}
@@ -343,7 +337,6 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 			return stored, "", "请指定执行器或使用带 CLI 前缀的模型 ID，例如 codex:<model> 或 claude-code:<model>"
 		}
 		return stored, "", assistantEngineMissingKey(engine)
->>>>>>> fix/kimi-merge-clean
 	}
 	if len(shared) > 0 {
 		if codeBuddyIsDefaultModel(id) {
@@ -644,9 +637,6 @@ func cursorCatalogEqual(a, b []domain.CLIModel) bool {
 	})
 }
 
-<<<<<<< HEAD
-func discoverAssistantEngineModels(ctx context.Context, anthropic bool, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
-=======
 // discoverAssistantEngineModels reads the OpenAI-style model list behind a
 // Base URL: {base}/models for OpenAI-style Base URLs (which already end in
 // /v1) and {base}/v1/models for Anthropic ones. Gateways answer both with
@@ -666,7 +656,6 @@ func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.C
 	if client == nil {
 		client = http.DefaultClient
 	}
->>>>>>> fix/kimi-merge-clean
 	endpoint := strings.TrimRight(baseURL, "/")
 	if anthropic {
 		if strings.HasSuffix(endpoint, "/v1") {
@@ -763,8 +752,6 @@ func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.C
 	return nil, lastErr
 }
 
-<<<<<<< HEAD
-=======
 func discoverApprovalReviewAPIModels(ctx context.Context, protocol, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
 	baseURL = strings.TrimSpace(baseURL)
 	client := approvalHTTPClientFactory(10 * time.Second)
@@ -793,7 +780,6 @@ func discoverApprovalReviewAPIModels(ctx context.Context, protocol, apiKey, base
 // native transcript. A turn on another CLI cannot resume it: it starts a new
 // CLI session from the full transcript, so switching back never continues a
 // transcript that misses the turns in between.
->>>>>>> fix/kimi-merge-clean
 type assistantEngineState struct {
 	// Edited history starts a new journal once; errors resume that revision.
 	HistoryRevision         int    `json:"historyRevision,omitempty"`
@@ -823,8 +809,6 @@ func writeAssistantEngineState(root string, state assistantEngineState) error {
 	return os.WriteFile(filepath.Join(root, "engine.json"), data, 0o600)
 }
 
-<<<<<<< HEAD
-=======
 // assistantChatRequestModel keeps an existing conversation's model when
 // omitted, or chooses a personal CLI for a new conversation with no selection.
 func (h *assistantHandlers) assistantChatRequestModel(req assistantRequest, saved domain.AssistantSession, user domain.User) string {
@@ -881,7 +865,6 @@ func (h *assistantHandlers) assistantChatRequestModel(req assistantRequest, save
 
 // assistantRequestModel maps a legacy executor field onto the model prefix
 // the conversation engines use. A model that already names its CLI is kept.
->>>>>>> fix/kimi-merge-clean
 func assistantRequestModel(executor, model string) string {
 	model = strings.TrimSpace(model)
 	if assistantModelHasEnginePrefix(model) {

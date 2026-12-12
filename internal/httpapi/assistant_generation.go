@@ -547,11 +547,7 @@ func (h *assistantHandlers) steerGeneration(c *gin.Context) {
 	}
 	stored, ok := h.repo.User(current.ID)
 	if !ok {
-<<<<<<< HEAD
-		c.JSON(400, gin.H{"error": "【001】请先配置个人 CodeBuddy API Key"})
-=======
 		c.JSON(400, gin.H{"error": "当前用户不可用"})
->>>>>>> fix/kimi-merge-clean
 		return
 	}
 	ownerID, _, err := h.conversationScope(c, c.Param("id"), "", "", stored.ID)

@@ -205,9 +205,6 @@ export function useChat() {
   currentId.current = activeId;
   sessionRef.current = session;
   projectRef.current = projectId;
-<<<<<<< HEAD
-
-=======
   const renamedTitles = useRef(new Map());
   const mergeRenamedTitle = useCallback((stored, titlesAtRequest) => {
     const renamed = renamedTitles.current.get(stored?.id);
@@ -240,7 +237,6 @@ export function useChat() {
     activityRequests.current.set(path, request);
     return request;
   }, []);
->>>>>>> fix/kimi-merge-clean
   const refreshSessions = useCallback(async () => {
     const titlesAtRequest = renamedTitles.current;
     const rows = (await api("/api/assistant/sessions") || [])
@@ -254,12 +250,7 @@ export function useChat() {
           : prev,
       );
     }
-<<<<<<< HEAD
-  }, []);
-
-=======
   }, [mergeRenamedTitle]);
->>>>>>> fix/kimi-merge-clean
   const changeURL = useCallback((id) => {
     const url = new URL(location.href);
     url.searchParams.delete("issueId");
@@ -292,14 +283,8 @@ export function useChat() {
       sessionRef.current = null;
       setSession(null);
       executionMachines.resetMachine();
-<<<<<<< HEAD
-      setSelection((options) => id
-        ? { executor: options.executor, model: null, effort: null }
-        : (lastSuccessfulChoice.current || { executor: storedExecutor(), model: null, effort: null }));
-=======
       draftExecutorPicked.current = false;
       setSelection((options) => ({ executor: id ? options.executor : accountDefaultsRef.current?.executor || storedExecutor(), model: null, effort: null }));
->>>>>>> fix/kimi-merge-clean
       setSandboxProfileId("");
       setDraftKnowledgeRefs([]);
       currentId.current = id;
@@ -433,13 +418,9 @@ export function useChat() {
   }, [applyModelCatalog, refreshSessions]);
   const identityKnown = !!identity;
   useEffect(() => {
-<<<<<<< HEAD
-    if (!ready || !activeId) return;
-=======
     if (!identityKnown || !activeId) return;
     // send/edit already supplied this session. Reloading it here can return an
     // older empty snapshot and erase the optimistic message during generation.
->>>>>>> fix/kimi-merge-clean
     if (sessionRef.current?.id === activeId) return;
     let current = true,
       timer,
@@ -489,12 +470,7 @@ export function useChat() {
       current = false;
       clearTimeout(timer);
     };
-<<<<<<< HEAD
-  }, [activeId, ready, syncProject]);
-
-=======
   }, [activeId, identityKnown, readSession, syncProject]);
->>>>>>> fix/kimi-merge-clean
   useEffect(() => {
     if (!ready) return;
     const timer = setInterval(
@@ -535,13 +511,8 @@ export function useChat() {
       clearInterval(timer);
       clearTimeout(stop);
     };
-<<<<<<< HEAD
-  }, [ready, session?.id, session?.title, session?.titleEdited, session?.titleGenerated, titlePrompt]);
-
-=======
   }, [readSession, ready, session?.id, session?.title, session?.titleEdited, session?.titleGenerated, titlePrompt]);
   const openedId = session?.id;
->>>>>>> fix/kimi-merge-clean
   useEffect(() => {
     if (!ready || !activeId || openedId !== activeId) return;
     let cancelled = false,
@@ -816,21 +787,12 @@ export function useChat() {
         );
     return () => window.removeEventListener("message", listener);
   }, [ready]);
-<<<<<<< HEAD
-
-  const codeBuddy = executor === "codebuddy";
-  const listedForEngine = engineModels(models, executor);
-  const executorModels = listedForEngine.length || codeBuddy
-    ? (codeBuddy ? models.filter((m) => !m.engine || m.engine === "codebuddy") : listedForEngine)
-    : providerCatalogs[executor]?.models || [];
-=======
   // The composer can restore this user's draft once their identity is known.
   // The chat already renders its own loading state for a pending transcript.
   useEffect(() => {
     if (identityKnown && window.parent !== window)
       window.parent.postMessage({ type: "agentflow-chat-visible" }, location.origin);
   }, [identityKnown]);
->>>>>>> fix/kimi-merge-clean
   const missingKey = !!user && !user.codeBuddyApiKeyConfigured;
   // Without their own key users chat on the platform's shared key, limited to
   // the models the administrator allowed (the first is the default).
@@ -936,11 +898,7 @@ export function useChat() {
   }
   const composerModel = resolveComposerModel({ executor, model, effort }, session, !activeId);
   const {
-<<<<<<< HEAD
-    personalMachineId, personalMachine, agyAccountKey, catalogToLoad,
-=======
     personalMachineId, agyAccountKey, catalogToLoad, codeBuddy, executorModels, canEnterCustomModel,
->>>>>>> fix/kimi-merge-clean
     sponsored, activeModelEntry, activeModel, activeEffort,
   } = composerModel;
   let modelCredentialSource = "";
@@ -1082,33 +1040,6 @@ export function useChat() {
       rememberModelChoice(activeModel, level);
     }
   }
-<<<<<<< HEAD
-  // Credential flags are omitted when false, so drop the old ones before
-  // merging; otherwise a cleared key would still look configured.
-  const refreshUser = useCallback(
-    () =>
-      api("/api/users")
-        .then((rows) => {
-          setUsers(rows || []);
-          let fresh = null;
-          setUser((old) => {
-            fresh = old && (rows || []).find((u) => u.id === old.id);
-            if (!fresh) return old;
-            const base = Object.fromEntries(
-              Object.entries(old).filter(([k]) => !k.endsWith("Configured")),
-            );
-            return { ...base, ...fresh };
-          });
-          setError((old) => {
-            const hint = credentialHint(old);
-            return hint && fresh?.[`${hint.field}Configured`] ? "" : old;
-          });
-        })
-        .catch(() => {}),
-    [],
-  );
-
-=======
   const refreshUser = useCallback(async () => {
     const read = ++userRead.current;
     try {
@@ -1128,7 +1059,6 @@ export function useChat() {
     setProviderCatalogs({});
     requestModelCatalogRefresh((revision) => revision + 1);
   }, []);
->>>>>>> fix/kimi-merge-clean
   useEffect(() => {
     const onMessage = (e) => {
       if (
@@ -1640,11 +1570,8 @@ export function useChat() {
         if (error.draftChanged && currentId.current === id) setSession(stored);
         throw error;
       }
-<<<<<<< HEAD
-=======
       // The session header lets a confirmed LOOP continue in this
       // conversation's workspace.
->>>>>>> fix/kimi-merge-clean
       const result = await api("/mcp", {
         method: "POST",
         headers: { "x-agentflow-chat-session": id },
@@ -1801,11 +1728,7 @@ export function useChat() {
     } catch (e) { setError(e.message); return false; }
     finally { sandboxBusyRef.current = false; setSandboxBusy(false); }
   }
-<<<<<<< HEAD
-
-=======
   const workspaceRunId = session?.workspaceRunId || session?.runId;
->>>>>>> fix/kimi-merge-clean
   useEffect(() => {
     if (!workspaceRunId) return;
     let current = true;
@@ -1820,10 +1743,6 @@ export function useChat() {
       if (current) setLoadedWorkspace({ id: workspaceRunId, error: "无法加载工作区执行机器" });
     });
     return () => { current = false; };
-<<<<<<< HEAD
-  }, [session?.workspaceRunId, session?.runId]);
-
-=======
   }, [workspaceRunId]);
   const workspace = loadedWorkspace?.id === workspaceRunId ? loadedWorkspace : null;
   const sandboxSnapshot = workspace?.workflow?.sandboxSnapshot?.profile;
@@ -1833,7 +1752,6 @@ export function useChat() {
       ? { ...sandboxSnapshot, id: workspaceSandboxId }
       : sandboxes.find((row) => row.id === workspaceSandboxId) || { id: workspaceSandboxId }
   );
->>>>>>> fix/kimi-merge-clean
   async function refresh() {
     await executionMachines.refreshMachines();
     const sandboxRows = await api("/api/sandboxes").catch(() => null);
@@ -1846,11 +1764,6 @@ export function useChat() {
     }
     await refreshSessions();
   }
-<<<<<<< HEAD
-
-  const adoptCLIInstall = useCallback((message) => {
-    setError(message);
-=======
   const adoptCLIInstall = useCallback((message, engine) => {
     const usesEngine = (stored) => stored &&
       knownExecutor(stored.executor || engineOfModel(stored.model)) === engine;
@@ -1863,7 +1776,6 @@ export function useChat() {
       !current || isCLIInstallNotice(current) || cliFailureSettles(current, engine, sameEngine)
         ? message : current,
     );
->>>>>>> fix/kimi-merge-clean
     setGeneration((current) =>
       current?.status !== "running" &&
       (cliFailureSettles(current?.error, engine, sameEngine) ||
@@ -1883,16 +1795,11 @@ export function useChat() {
       return messages.some((item, index) => item !== current.messages[index])
         ? { ...current, messages } : current;
     });
-<<<<<<< HEAD
-  }, []);
-
-=======
   }, [refreshCredentials]);
   const visibleProjects = useMemo(() => projects.map((project) => {
     const name = displayProjectName(project.id, project.name);
     return name === project.name ? project : { ...project, name };
   }), [projects]);
->>>>>>> fix/kimi-merge-clean
   return {
     user,
     loadActivity,

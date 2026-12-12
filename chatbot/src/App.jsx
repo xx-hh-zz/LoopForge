@@ -540,24 +540,6 @@ export default function App() {
     draftOrigin = useRef(null),
     savingDraftApproval = useRef(null),
     previousArtifacts = useRef({ id: null, ids: new Set(), baselined: false }),
-<<<<<<< HEAD
-    dialogInput = useRef(),
-    composerPreviews = useRef(new Map());
-
-  const resizeComposerInput = useCallback(() => {
-    const el = input.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 220) + "px";
-  }, []);
-
-  // Text can change without a native input event (draft restore, session
-  // switch, mention removal, or programmatic insertion). Keep the textarea
-  // height synchronized with the controlled React value in all those cases.
-  useLayoutEffect(() => {
-    resizeComposerInput();
-  }, [text, chat.activeId, resizeComposerInput]);
-=======
     dialogInput = useRef();
   const previews = useMemo(() => ({ uploaded: new Map(), pending: new Set() }), [chat.user?.id]);
   useEffect(() => () => {
@@ -566,7 +548,6 @@ export default function App() {
     previews.uploaded.clear();
     previews.pending.clear();
   }, [previews]);
->>>>>>> fix/kimi-merge-clean
   // A requirement handed over by the workbench drafts in its own slot so the
   // project's unsent new-conversation draft and attachments stay untouched.
   const newDraftSlot = issueDraft && issueDraft.projectId === chat.projectId ? "issue:" + issueDraft.issueId : "new:" + chat.projectId;
@@ -1513,19 +1494,8 @@ export default function App() {
     }));
   }, [chat.activeId, chat.projectId]);
   const messages = chat.session?.messages || [];
-<<<<<<< HEAD
-  const questionMessages = messages.flatMap((message, index) =>
-    message.role === "user" &&
-    !confirmationCaption(message, messages[index - 1]) &&
-    !isProposalTimeout(message, messages[index - 1])
-      ? [{ index, text: visibleText(message).replace(/\s+/g, " ").trim() }]
-      : [],
-  );
-  const questionMessageIndices = new Set(questionMessages.map((message) => message.index));
-=======
   // Stored index of messages[0]; artifacts name messages by that index.
   const messageBase = messageOffset(chat.session);
->>>>>>> fix/kimi-merge-clean
   const conversationStarted = Boolean(
     chat.activeId && chat.session?.id === chat.activeId &&
     (messages.length || chat.busy || sidebarArtifacts.length || conversationRuns.length),
@@ -2442,20 +2412,6 @@ export default function App() {
       <main
         className={`conversation-main ${!chat.activeId ? "empty-conversation" : ""}`}
       >
-<<<<<<< HEAD
-        {chat.activeId ? (
-          <div
-            className="message-scroll"
-            ref={scroll}
-            onScroll={syncConversationScroll}
-            onWheel={() => { scrollingToBottom.current = false; }}
-            onTouchStart={() => { scrollingToBottom.current = false; }}
-            onPointerDown={() => { scrollingToBottom.current = false; }}
-          >
-            <div className="message-column">
-              {!chat.session && !chat.error ? (
-                <div className="loading-session">正在恢复对话…</div>
-=======
         {isViewingScheduled && activeSessionSummary?.taskId ? (
           <div className="scheduled-context-banner" role="region" aria-label={displayCopy("定时任务信息")}>
             <div className="scheduled-context-meta">
@@ -2470,7 +2426,6 @@ export default function App() {
                     `Every ${scheduleMinutes} ${scheduleMinutes === 1 ? "minute" : "minutes"}`,
                   )}
                 </span>
->>>>>>> fix/kimi-merge-clean
               ) : null}
               {activeScheduleJob?.sessionMode === "fixed" ? <span>· 固定同一会话</span> : null}
             </div>
@@ -2752,29 +2707,7 @@ export default function App() {
                     ?.focus();
                 }}
               />
-<<<<<<< HEAD
-            </div>
-            {showScrollToBottom ? (
-              <div className="scroll-to-bottom-wrap">
-                <button
-                  type="button"
-                  className="scroll-to-bottom"
-                  aria-label="回到底部"
-                  onClick={scrollConversationToBottom}
-                >
-                  <HarnessIcon
-                    name="arrow-up"
-                    size={16}
-                    className="scroll-to-bottom-icon"
-                    interactive={false}
-                  />
-                </button>
-              </div>
-            ) : null}
-          </div>
-=======
           </MessageHistory>
->>>>>>> fix/kimi-merge-clean
         ) : (
           <HomeWelcome />
         )}
@@ -2999,38 +2932,6 @@ export default function App() {
                       })}
                     </div>
                   ) : null}
-<<<<<<< HEAD
-                  <textarea
-                    ref={input}
-                    aria-label="消息"
-                    rows={2}
-                    placeholder={
-                      chat.activeId
-                        ? "告诉我接下来想做点什么"
-                        : "聊聊你的想法，或交给我一件事"
-                    }
-                    value={text}
-                    aria-expanded={!!mention}
-                    onChange={(e) => {
-                      setText(e.target.value);
-                      setReferences((old) =>
-                        old.filter(
-                          (ref) =>
-                            !text.includes(`@${ref.name || ref.id}`) ||
-                            e.target.value.includes(`@${ref.name || ref.id}`),
-                        ),
-                      );
-                      setMention(
-                        e.nativeEvent.isComposing
-                          ? null
-                          : mentionAt(
-                              e.target.value,
-                              e.target.selectionStart,
-                              references,
-                            ),
-                      );
-                      resizeComposerInput();
-=======
                   <ReferenceInput
                     ref={referenceInput}
                     editorRef={input}
@@ -3042,7 +2943,6 @@ export default function App() {
                     onChange={({ text: nextText, references: nextReferences }) => {
                       setText(nextText);
                       setReferences(nextReferences);
->>>>>>> fix/kimi-merge-clean
                     }}
                     onError={(message) => chat.setError(message)}
                     issueId={chat.issueId}

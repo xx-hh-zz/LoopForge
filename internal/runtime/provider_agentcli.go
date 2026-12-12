@@ -4,10 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
-<<<<<<< HEAD
-=======
 	"encoding/json"
->>>>>>> fix/kimi-merge-clean
 	"io"
 	"os"
 	"path/filepath"
@@ -193,11 +190,7 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 	}
 	extra := append([]string{}, o.Extra...)
 	var argv []string
-<<<<<<< HEAD
-	var stdin io.Reader
-=======
 	acp := input != nil && input.ACPPrompt != nil
->>>>>>> fix/kimi-merge-clean
 	readOnly := o.Chat && !o.Workspace
 	options := AgentCLIOptions{Model: model, Effort: effort, ReadOnly: readOnly}
 	if input != nil {
@@ -318,19 +311,7 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 		if resume != "" {
 			argv = append(argv, "--session-id", resume)
 		}
-<<<<<<< HEAD
-		argv = append(argv, extra...)
-		if o.Chat {
-			// Headless dsh reads the task verbatim from stdin when no positional
-			// task is supplied. A single argv argument is limited to ~128 KiB on
-			// Linux, including when replaying a branch or a lost native session.
-			stdin = strings.NewReader(prompt)
-		} else {
-			argv = append(argv, prompt)
-		}
-=======
 		argv = append(append(argv, extra...), promptArgs...)
->>>>>>> fix/kimi-merge-clean
 	case AgentCLIZCode:
 		disallowed := zcodeSOPDisallowedTools
 		if readOnly {
@@ -346,9 +327,6 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 		}
 		argv = append(argv, extra...)
 	}
-<<<<<<< HEAD
-	return CommandSpec{Argv: argv, Provider: kind, AgentCLI: options, Stdin: stdin}
-=======
 	return CommandSpec{Argv: argv, Stdin: stdin, Provider: kind, AgentCLI: options}, nil
 }
 
@@ -399,7 +377,6 @@ func agentCLIPromptInput(kind, prompt string, input *AgentCLIConversationInput, 
 	default:
 		return []string{prompt}, nil, nil
 	}
->>>>>>> fix/kimi-merge-clean
 }
 
 // AgyModelEfforts returns the separate effort choices for Gemini API models.

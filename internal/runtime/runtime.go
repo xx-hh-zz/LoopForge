@@ -89,16 +89,8 @@ type ProviderCredential struct {
 	APIKey   string
 	BaseURL  string
 	Protocol string
-<<<<<<< HEAD
-	// Shared marks a platform-owned fallback credential. The engine enforces
-	// its model allow-list before dispatching an Agent CLI invocation.
-	Shared bool
-	// Models is the user's saved model catalog for an agent CLI; Cursor
-	// resolves folded families from it (CursorModelID).
-=======
 	// Models is the user's saved model catalog, including the metadata used
 	// to resolve Cursor model families and Codex context window overrides.
->>>>>>> fix/kimi-merge-clean
 	Models []domain.CLIModel
 	// Shared marks a platform-owned fallback credential. The engine enforces
 	// the shared model allow-list for these credentials.

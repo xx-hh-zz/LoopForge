@@ -163,27 +163,9 @@ jobs:
 
           Digest: \`${IMAGE}@${DIGEST}\`.
 
-<<<<<<< HEAD
-          Where \`ghcr.io\` is slow, set \`MIRROR\` to a registry host that replaces it (for example \`MIRROR=ghcr.nju.edu.cn ./start.sh\`). This trusts that host: the download is tagged as the pinned name. Check it with \`docker image inspect --format '{{index .RepoDigests 0}}' ${IMAGE}:${VERSION}\` and compare the digest after \`@\`.
-
-          ## Upgrade from v0.4.0
-
-          Use your existing Compose checkout with its original \`.env\` and data volumes. Stop any separately deployed workers and keep MySQL running. If you use a \`LOOPFORGE_IMAGE\` override, update it to \`${IMAGE}:${VERSION}\` or the digest above.
-
-          \`\`\`bash
-          git fetch origin tag ${TAG} &&
-          git switch --detach ${TAG} &&
-          docker compose stop platform &&
-          docker compose exec -T mysql sh -c 'MYSQL_PWD="\$MYSQL_PASSWORD" mysql -u loopforge loopforge' < migrations/036_git_http_credentials.sql &&
-          ./start.sh pull
-          \`\`\`
-
-          Restart any separate workers on the new version and verify private repository access with an existing GitHub credential. Run \`037_retire_plain_git_token.sql\` manually after verification and the rollback window. See the [credential migration guide](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/deployment.md#migrating-existing-github-credentials) and [changelog](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/CHANGELOG.md).
-=======
           Browser sidecar: \`${IMAGE}:browser-${VERSION}\` (\`${IMAGE}@${BROWSER_DIGEST}\`).
 
           Where \`ghcr.io\` is slow, set \`MIRROR\` to a registry host that replaces it (for example \`MIRROR=ghcr.nju.edu.cn ./start.sh\`). This trusts that host: the download is tagged as the pinned name. Check it with \`docker image inspect --format '{{index .RepoDigests 0}}' ${IMAGE}:${VERSION}\` and compare the digest after \`@\`. For an existing installation, read the [upgrade instructions in CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/CHANGELOG.md) before starting \`${TAG}\`.
->>>>>>> fix/kimi-merge-clean
           EOF
           )"
           if gh release view "${TAG}" >/dev/null 2>&1; then

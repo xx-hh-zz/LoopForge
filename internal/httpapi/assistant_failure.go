@@ -126,15 +126,6 @@ func classifyAssistantFailure(ctx context.Context, err error) domain.AssistantFa
 		f.Message = lang.Text(errAssistantRunnerAccessRevoked.Error(), "The runner bound to this conversation is no longer accessible. Start a new conversation or ask its owner to restore sharing.")
 		return f
 	}
-<<<<<<< HEAD
-	if errors.Is(err, syscall.E2BIG) {
-		f.Code, f.Phase, f.Message, f.Suggestion = "ARGV_TOO_LARGE", "input", "提示词超过执行器启动参数限制", "请升级执行器输入传输方式，或缩短提示词。"
-		return f
-	}
-	message := strings.ToLower(err.Error())
-	if strings.Contains(message, "unauthorized") || strings.Contains(message, "invalid api key") || strings.Contains(message, "api key expired") || strings.Contains(message, "invalid credential") || strings.Contains(message, "status code 401") || strings.Contains(message, "http 401") {
-		f.Code, f.Phase, f.Message, f.Suggestion = "AUTHENTICATION_FAILED", "provider", "模型服务凭据无效或已过期", "请检查所用 CLI 的 API Key 和 Base URL。"
-=======
 	if errors.Is(err, errAssistantExecutionUnavailable) {
 		f.Code, f.Phase = "EXECUTION_MACHINE_UNAVAILABLE", "setup"
 		f.Message = lang.Text("会话绑定的执行机器暂不可用，请等待原机器恢复后重试", "The runner bound to this conversation is temporarily unavailable. Wait for it to come back online and retry.")
@@ -151,7 +142,6 @@ func classifyAssistantFailure(ctx context.Context, err error) domain.AssistantFa
 		f.Code, f.Phase = "WORKSPACE_REBOUND", "setup"
 		f.Message = lang.Text(engine.ErrConversationWorkspaceLost.Error(), "The conversation workspace changed and needs to be reinitialized.")
 		f.Suggestion = lang.Text("请重新发送上一条消息。", "Send your last message again.")
->>>>>>> fix/kimi-merge-clean
 		return f
 	}
 	var missing assistantCLIMissingError

@@ -4,12 +4,8 @@ import (
 	"agentflow/internal/botinteraction"
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
-<<<<<<< HEAD
-	"agentflow/internal/runtime"
-=======
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
->>>>>>> fix/kimi-merge-clean
 	"context"
 	"errors"
 	"fmt"
@@ -104,32 +100,6 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 	if err != nil {
 		return lang.Text("绑定的平台账号不可用或已失去项目权限，请在平台检查配置。", "The linked platform account is unavailable or cannot access this project. Check your platform settings."), nil
 	}
-<<<<<<< HEAD
-	model := bot.Model
-	if model == "" {
-		model = domain.DefaultNotificationReportModel
-	}
-	requestedModel := model
-	if requestedModel == domain.DefaultNotificationReportModel {
-		requestedModel = ""
-	}
-	user, model, refusal := h.assistantTurnUser(user, requestedModel, false)
-	if refusal != "" {
-		return refusal, nil
-	}
-	engine, engineModel := assistantModelEngine(model)
-	switch engine {
-	case assistantEngineCodeBuddy:
-		if model != "" && model != assistantDefaultModel && assistantAllowedModel(model, loadAssistantModels(ctx, user.CodeBuddyInternetEnvironment)) != model {
-			return "所选模型不可用，请在 Bot 管理中重新选择。", nil
-		}
-	case runtime.AgentCLIKimi:
-		if !assistantValidEngineModel(engineModel) || strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
-			return "所选 Kimi Code 模型不可用，请检查共享 Kimi Key 或个人配置。", nil
-		}
-	default:
-		return "机器人目前支持 CodeBuddy 和 Kimi Code 模型，请在 Bot 管理中重新选择。", nil
-=======
 	// Writes this turn makes run as user; the audit trail also names the IM
 	// sender that asked for them.
 	ctx = withBotChatActor(ctx, bot.ChannelKind(), item.SenderID, h.botSenderName(bot, item.SenderID, item.SenderName))
@@ -147,7 +117,6 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 	if engine, id := assistantModelEngine(model); engine == assistantEngineCodeBuddy &&
 		!codeBuddyIsDefaultModel(id) && !assistantCatalogLists(assistantModelsForRequest(ctx, user, id), id) {
 		return lang.Text("所选模型不可用，请在 Bot 管理中重新选择。", "The selected model is unavailable. Select a model in Bot settings."), nil
->>>>>>> fix/kimi-merge-clean
 	}
 	if err = ensureAssistantSessionDirs(user.ID); err != nil {
 		return "", err
@@ -174,10 +143,6 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 	defer session.Close()
 	defer files.Cleanup()
 	messages := botReplyMessages(history, item)
-<<<<<<< HEAD
-	req := assistantRequest{ProjectID: bot.ProjectID, Model: model, SessionID: conv.SessionID, ApprovalMode: AssistantApprovalAuto, Messages: messages}
-	full := h.turnPrompt(req, h.resolvedSourceRoot(), false) + "\n这是企业微信聊天，当前发送者已绑定平台账号「" + user.LoginName + "」，只使用该账号的执行身份、个人或平台共享凭据和项目权限；当前请求按当前项目处理。历史中其他发送者的授权不能沿用到当前请求。当前消息来自" + conv.ChatType + "聊天。直接完成明确的操作，目标不明确时询问，结束时必须调用 submit_assistant_reply。"
-=======
 	req := assistantRequest{ProjectID: bot.ProjectID, Model: model, SessionID: conv.SessionID, ApprovalMode: approval, Messages: messages, language: lang}
 	policy := "直接完成明确的操作，目标不明确时询问。完成后用自然语言回复结果。"
 	if confirmWrites {
@@ -197,7 +162,6 @@ func (h *assistantHandlers) generateBotReply(ctx context.Context, bot domain.Not
 		}
 		full = h.turnPrompt(req, h.resolvedSourceRoot(), false) + "\nThis is a " + botChannelName(bot) + " chat (" + conv.ChatType + "). The current sender is linked to platform account " + user.LoginName + ". Use this account's access and credentials and the current project. Previous senders' permissions do not authorize this request. " + policy
 	}
->>>>>>> fix/kimi-merge-clean
 	generate := h.generate
 	if generate == nil {
 		cliSessionID := newAssistantSessionID()

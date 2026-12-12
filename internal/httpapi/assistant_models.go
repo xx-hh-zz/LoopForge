@@ -239,68 +239,16 @@ func (h *assistantHandlers) models(c *gin.Context) {
 		}
 		c.Header("Cache-Control", "private, no-store")
 		var user domain.User
-<<<<<<< HEAD
-		if h.repo != nil {
-=======
 		if h.repo != nil && c.Query("builtin") != "1" {
->>>>>>> fix/kimi-merge-clean
 			if current, signedIn := h.requestUser(c.Request, true); signedIn {
 				user, _ = h.repo.User(current.ID)
 			}
 		}
-<<<<<<< HEAD
-		_, kimiBaseURL := assistantEngineCredential(user, runtime.AgentCLIKimi)
-		catalog, ok := executorModelCatalogs(kimiBaseURL)[id]
-		if !ok {
-			c.JSON(400, gin.H{"error": "不支持的执行器"})
-			return
-		}
-		if engine == runtime.AgentCLIKimi && strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
-			if sharedKimi, ok := h.repo.SharedKeyByProvider("kimi"); ok {
-				allowed := make([]assistantModel, 0, len(sharedKimi.Models))
-				for _, allowedID := range sharedKimi.Models {
-					id := strings.TrimSpace(allowedID)
-					if id == "" { continue }
-					shortID := strings.TrimPrefix(id, "kimi-")
-					itemID := shortID
-					name := id
-					for _, item := range catalog.Models {
-						if item.ID == id || item.ID == shortID || (strings.TrimPrefix(item.ID, "kimi-") == shortID) {
-							itemID, name = item.ID, item.Name
-							break
-						}
-					}
-					allowed = append(allowed, assistantModel{ID: itemID, Name: name, Family: "kimi", Engine: engine})
-				}
-				result := assistantModelCatalog{Models: allowed}
-				if len(allowed) > 0 { result.Default = allowed[0].ID }
-				c.Header("Cache-Control", "private, no-store")
-				c.JSON(200, result)
-				return
-			}
-		}
-		result := assistantModelCatalog{Models: make([]assistantModel, 0, len(catalog.Models))}
-		if engine == runtime.AgentCLIAntigravity && antigravityUsesCustomEndpoint(user) {
-			c.Header("Cache-Control", "private, no-store")
-			c.JSON(200, result)
-			return
-		}
-		for _, item := range catalog.Models {
-			levels := make([]string, 0, len(item.Efforts))
-			for _, option := range item.Efforts {
-				levels = append(levels, option.Value)
-			}
-			result.Models = append(result.Models, assistantModel{ID: item.ID, Name: item.Name, Family: item.Family, Engine: engine, Efforts: levels})
-		}
-		if len(result.Models) > 0 {
-			result.Default = result.Models[0].ID
-=======
 		models, pending := assistantModelsForEngine(c.Request.Context(), user, engine, false)
 		key, baseURL := assistantEngineCredential(user, engine)
 		result := assistantModelCatalog{Models: models, CustomModel: key != "" && baseURL != "", CursorModelsPending: pending}
 		if len(models) > 0 {
 			result.Default = models[0].ID
->>>>>>> fix/kimi-merge-clean
 		}
 		c.JSON(200, result)
 		return
@@ -344,15 +292,12 @@ func (h *assistantHandlers) models(c *gin.Context) {
 	}
 	if signedIn {
 		c.Header("Cache-Control", "private, no-store")
-<<<<<<< HEAD
-=======
 		if user.AssistantDefaults != (domain.AssistantDefaults{}) {
 			catalog.Preferences = &user.AssistantDefaults
 		}
 		if strings.TrimSpace(c.Query("refresh")) == "1" {
 			invalidateAssistantEngineDiscoveryCache(user)
 		}
->>>>>>> fix/kimi-merge-clean
 		engineUser := user
 		if _, ok := h.repo.SharedKeyByProvider("kimi"); ok && strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
 			// Let schedule model discovery use the platform endpoint, then apply
@@ -360,8 +305,6 @@ func (h *assistantHandlers) models(c *gin.Context) {
 			engineUser = h.addSharedAgentCLIKeys(user)
 		}
 		catalog.Engines = assistantEngineOptions(engineUser, usingSharedKey)
-<<<<<<< HEAD
-=======
 		cloudPool := false
 		if h.engine != nil {
 			cloudPool, _ = h.engine.CloudPoolStatus()
@@ -375,7 +318,6 @@ func (h *assistantHandlers) models(c *gin.Context) {
 				}
 			}
 		}
->>>>>>> fix/kimi-merge-clean
 		var runnerLogin map[string]bool
 		if !designer && c.Query("schedule") == "1" {
 			projectID := strings.TrimSpace(c.Query("projectId"))
@@ -399,47 +341,6 @@ func (h *assistantHandlers) models(c *gin.Context) {
 	c.JSON(200, catalog)
 }
 
-<<<<<<< HEAD
-func filterAssistantEngineModels(models []assistantModel, engine string, allowed []string) []assistantModel {
-	filtered := make([]assistantModel, 0, len(allowed))
-	for _, item := range models {
-		modelEngine, modelID := assistantModelEngine(item.ID)
-		if modelEngine != engine {
-			filtered = append(filtered, item)
-			continue
-		}
-		if _, ok := assistantSponsoredModelFor(allowed, modelID); ok {
-			filtered = append(filtered, item)
-		}
-	}
-	return filtered
-}
-
-func appendSharedKimiModels(models []assistantModel, allowed []string) []assistantModel {
-	for _, id := range allowed {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		found := false
-		for _, item := range models {
-			engine, modelID := assistantModelEngine(item.ID)
-			if engine == runtime.AgentCLIKimi {
-				if _, ok := assistantSponsoredModelFor([]string{id}, modelID); ok {
-					found = true
-					break
-				}
-			}
-		}
-		if !found {
-			models = append(models, assistantModel{
-				ID: runtime.AgentCLIKimi + ":" + id, Name: id,
-				Family: assistantModelFamily(id, runtime.AgentCLIKimi), Engine: runtime.AgentCLIKimi,
-			})
-		}
-	}
-	return models
-=======
 func personalCodeBuddyCatalog(ctx context.Context, user domain.User) assistantModelCatalog {
 	if strings.TrimSpace(user.CodeBuddyAPIKey) == "" {
 		return assistantModelCatalog{Default: assistantDefaultModel}
@@ -453,7 +354,6 @@ func personalCodeBuddyCatalog(ctx context.Context, user domain.User) assistantMo
 		}
 	}
 	return catalog
->>>>>>> fix/kimi-merge-clean
 }
 
 // Keep the CLI default as an execution fallback and for older saved records.

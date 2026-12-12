@@ -513,26 +513,11 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 			}
 			env[kimiThinkingEffortEnv] = nativeEffort
 		}
-<<<<<<< HEAD
-		// Kimi's OpenAI-compatible/shared-key routes can expose vision models
-		// (for example kimi-k3/kimi-k2.6).  The CLI uses this capability list
-		// when deciding whether an attachment may be passed as image input.
-		// Keep the native provider unchanged: its own model catalog is the
-		// source of truth for capabilities.  Shared/custom routes need the
-		// explicit declaration or the CLI rejects image attachments before the
-		// request reaches the provider.
-		capabilities := `capabilities = ["thinking", "tool_use"]`
-		if baseURL != "" {
-			capabilities = `capabilities = ["thinking", "tool_use", "image_in"]`
-		}
-		lines = append(lines, capabilities, "")
-=======
 		capabilities := `["thinking", "tool_use"]`
 		if options.ImageInput {
 			capabilities = `["thinking", "tool_use", "image_in"]`
 		}
 		lines = append(lines, "capabilities = "+capabilities, "")
->>>>>>> fix/kimi-merge-clean
 		if hook := options.ApprovalCommand; hook != "" {
 			// Kimi validates 1–600 seconds and allows the tool on timeout; the
 			// hook's own retry budget ends well before that.

@@ -368,13 +368,8 @@ func scheduledAssistantDefault(r *repo.Store, user domain.User, projectID, model
 // scheduleCredentialUser keeps the actor's identity, substituting only the
 // matching platform credential when the actor has no personal key or runner
 // login for the selected engine.
-<<<<<<< HEAD
-func scheduleCredentialUser(r *repo.Store, user domain.User, engine string) (domain.User, []string, bool) {
-	if scheduleHasPersonalCredential(r, user, engine) {
-=======
 func scheduleCredentialUser(r *repo.Store, user domain.User, projectID, engine string) (domain.User, []string, bool) {
 	if scheduleHasPersonalCredential(r, user, projectID, engine) {
->>>>>>> fix/kimi-merge-clean
 		return user, nil, true
 	}
 	if r == nil {

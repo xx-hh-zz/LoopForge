@@ -18,34 +18,8 @@ func (h *assistantHandlers) generateReport(ctx context.Context, run domain.Run, 
 	if !ok {
 		return domain.AINotificationContent{}, notification.ErrReportCredentials
 	}
-<<<<<<< HEAD
-	requestedModel := strings.TrimSpace(model)
-	if requestedModel == domain.DefaultNotificationReportModel {
-		requestedModel = ""
-	}
-	var refusal string
-	user, model, refusal = h.assistantTurnUser(user, requestedModel, false)
-	if refusal != "" {
-		if strings.Contains(refusal, "模型") || strings.Contains(refusal, "未开放") {
-			return domain.AINotificationContent{}, notification.ErrReportModel
-		}
-		return domain.AINotificationContent{}, notification.ErrReportCredentials
-	}
-	engine, engineModel := assistantModelEngine(model)
-	switch engine {
-	case assistantEngineCodeBuddy:
-		if model != "" && model != assistantDefaultModel && assistantAllowedModel(model, loadAssistantModels(ctx, user.CodeBuddyInternetEnvironment)) != model {
-			return domain.AINotificationContent{}, notification.ErrReportModel
-		}
-	case runtime.AgentCLIKimi:
-		if !assistantValidEngineModel(engineModel) || strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
-			return domain.AINotificationContent{}, notification.ErrReportCredentials
-		}
-	default:
-=======
 	model, err := resolveFeatureModel(user, model)
 	if errors.Is(err, errFeatureModel) {
->>>>>>> fix/kimi-merge-clean
 		return domain.AINotificationContent{}, notification.ErrReportModel
 	}
 	if err != nil {

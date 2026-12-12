@@ -1372,9 +1372,6 @@ func clipUTF8Column(s string, maxBytes int) string {
 // re-check keep a queued run from being promoted mid-delete.
 func (r *RunsRepo) DeleteRun(id string) error {
 	return r.DB.Transaction(func(tx *gorm.DB) error {
-<<<<<<< HEAD
-		return deleteRunInTransaction(tx, id)
-=======
 		row, err := r.takeRunForUpdate(tx, id)
 		if err != nil {
 			return err
@@ -1397,7 +1394,6 @@ func (r *RunsRepo) DeleteRun(id string) error {
 			}
 		}
 		return tx.Where("id = ?", id).Delete(&runRow{}).Error
->>>>>>> fix/kimi-merge-clean
 	})
 }
 

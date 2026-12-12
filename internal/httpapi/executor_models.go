@@ -227,17 +227,6 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 			refreshOfficialCodeBuddyModels(c.Request.Context(), user)
 		}
 	}
-<<<<<<< HEAD
-	kimiKey, kimiBaseURL := assistantEngineCredential(user, runtime.AgentCLIKimi)
-	catalogs := executorModelCatalogs(kimiBaseURL)
-	if antigravityUsesCustomEndpoint(user) {
-		catalog := catalogs[runtime.AgentCLIAntigravity]
-		catalog.Models = []executorModelInfo{}
-		catalogs[runtime.AgentCLIAntigravity] = catalog
-	}
-	for _, engine := range append([]string{assistantEngineCodeBuddy}, assistantCLIEngines()...) {
-		models, _ := assistantDiscoveredModelsFor(c.Request.Context(), user, engine)
-=======
 	_, kimiBaseURL := assistantEngineCredential(user, runtime.AgentCLIKimi)
 	catalogs := executorModelCatalogs(kimiBaseURL, loadAssistantModels(user.CodeBuddyInternetEnvironment, user.CodeBuddyAPIKey))
 	// A project SOP runs on the caller's project default machine, so the
@@ -249,7 +238,6 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 		hasCredential = h.engine.ExecutorCredentials(user.ID, projectID)
 	}
 	for _, engine := range append([]string{assistantEngineCodeBuddy}, assistantCLIEngines()...) {
->>>>>>> fix/kimi-merge-clean
 		id := engine
 		if engine == assistantEngineClaude {
 			id = "claude"

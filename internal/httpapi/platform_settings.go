@@ -156,15 +156,11 @@ func (h *usersHandlers) resetPlatformAccountPassword(c *gin.Context) {
 	c.JSON(http.StatusOK, account)
 }
 
-<<<<<<< HEAD
-func (h *usersHandlers) deletePlatformAccount(c *gin.Context) {
-=======
 // setPlatformAccountDisabled 停用 or 启用 an account. A disabled account
 // cannot sign in and its sessions and API tokens stop working at once; its
 // data is kept. Administrators cannot disable themselves or the last
 // administrator who can still sign in.
 func (h *usersHandlers) setPlatformAccountDisabled(c *gin.Context) {
->>>>>>> fix/kimi-merge-clean
 	if !h.platformAdminWrite(c) {
 		return
 	}
@@ -173,45 +169,6 @@ func (h *usersHandlers) setPlatformAccountDisabled(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "valid user id is required"})
 		return
 	}
-<<<<<<< HEAD
-	actor, ok := h.requestUser(c.Request, true)
-	if !ok || actor.ID == id {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "不能删除当前登录的管理员账号"})
-		return
-	}
-	account := h.platformAccount(id)
-	if account.LoginName == "" {
-		c.JSON(http.StatusNotFound, gin.H{"error": "账号不存在"})
-		return
-	}
-	if account.Admin {
-		accounts, listErr := h.repo.ListPlatformAccounts()
-		if listErr != nil {
-			respond(c, listErr)
-			return
-		}
-		otherAdmin := false
-		for _, candidate := range accounts {
-			if candidate.Admin && candidate.UserID != id {
-				otherAdmin = true
-				break
-			}
-		}
-		if !otherAdmin {
-			c.JSON(http.StatusConflict, gin.H{"error": "不能删除最后一个平台管理员"})
-			return
-		}
-	}
-	if err := h.repo.DeletePlatformAccount(id); err != nil {
-		if errors.Is(err, repo.ErrAccountHasActiveWork) {
-			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-			return
-		}
-		respond(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true, "userId": id})
-=======
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
 	var input struct {
 		Disabled *bool `json:"disabled"`
@@ -260,7 +217,6 @@ func (h *usersHandlers) setPlatformAccountDisabled(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, h.platformAccount(id))
->>>>>>> fix/kimi-merge-clean
 }
 
 var sharedModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)

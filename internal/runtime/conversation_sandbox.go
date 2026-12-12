@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -175,7 +176,7 @@ const dockerCLIProbe = `cli_path=$(command -v "$1") || exit 127
 printf '%s\n' "$cli_path"
 `
 
-// ensureDockerCLI prepares a provider in an existing container. SOP and chat
+// ensureDockerCLI prepares a provider in an existing container. LOOP and chat
 // callers hold the execution gate so preparation cannot race recreation.
 func (s *dockerSandbox) ensureDockerCLI(ctx context.Context, provider, home string) (string, error) {
 	binary := conversationBinary(provider)
@@ -186,7 +187,7 @@ func (s *dockerSandbox) ensureDockerCLI(ctx context.Context, provider, home stri
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	// npm providers share the same install prefix. Serialize preparation even
-	// when different SOP nodes start different CLIs in the same container.
+	// when different LOOP nodes start different CLIs in the same container.
 	s.cliSetupOnce.Do(func() { s.cliSetupGate = make(chan struct{}, 1) })
 	select {
 	case s.cliSetupGate <- struct{}{}:
@@ -226,6 +227,16 @@ func (s *dockerSandbox) ensureDockerCLI(ctx context.Context, provider, home stri
 			return "", fmt.Errorf("探测工作区 CLI %s 失败：%w: %s", binary, err, conversationSetupOutput(probe))
 		}
 		installMode = "install"
+		if provider == AgentCLICursor && goruntime.GOOS == "linux" {
+			shared, err := prepareSharedCursorCLI(ctx, false, nil)
+			// An unavailable shared directory must not block installation
+			// in the container. Probe any shared copy as the task user,
+			// since a different architecture or libc may need the installer.
+			if err == nil && shared != "" && s.probeCLIVersion(ctx, provider, shared) != "" {
+				taskPathSetup += "PATH=$PATH:" + shellSingleQuote(filepath.Dir(shared)) + "\nexport PATH\n"
+				installMode = "reuse"
+			}
+		}
 	}
 
 	setupArgs := []string{"exec", "--user", "0:0", "--workdir", "/"}
@@ -264,16 +275,14 @@ func dockerCLISetup(provider, binary string) (string, error) {
 			flags = "--engine-strict=false "
 		}
 		installer = "npm install --no-audit --no-fund " + flags + "--prefix /opt/loopforge/conversation-cli " + shellSingleQuote(spec.Package) + " >&2\nln -sf ../node_modules/.bin/" + shellSingleQuote(binary) + " /opt/loopforge/conversation-cli/bin/" + shellSingleQuote(binary)
+	} else if spec.InstallerURL != "" {
+		installer = "export HOME=/opt/loopforge/conversation-cli\n" + scriptCLIInstaller(spec.InstallerURL)
 	} else {
 		switch provider {
 		case AgentCLIZCode:
 			// The official CLI is shipped with ZCode or built from its source;
 			// it has no standalone npm package. Never install a namesake.
 			installer = "echo 'ZCode CLI 未安装；请在工作区镜像中预装官方 ZCode CLI 并将 zcode 加入 PATH' >&2; exit 1"
-		case AgentCLICursor:
-			installer = conversationScriptInstaller(cursorInstallerURL)
-		case AgentCLIAntigravity:
-			installer = conversationScriptInstaller(agyInstallerURL)
 		default:
 			return "", fmt.Errorf("不支持的会话CLI %s", provider)
 		}
@@ -288,21 +297,6 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 ` + conversationCLIIdentitySetup + "if [ \"$4\" = install ]; then\nmkdir -p /opt/loopforge/conversation-cli/bin\n" + installer + "\nfi\n" +
 		"python3 -c 'import json,urllib.request'\n", nil
-}
-
-// Download the complete HTTPS installer before executing it. Retry the transfer
-// once because a TLS connection failure can be transient.
-func conversationScriptInstaller(url string) string {
-	return "installer_url=" + shellSingleQuote(url) + "\n" + `installer_file=$(mktemp)
-trap 'rm -f "$installer_file"' EXIT
-download_installer() {
-  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 45 -o "$installer_file" "$installer_url"
-}
-if ! download_installer; then
-  sleep 1
-  download_installer
-fi
-HOME=/opt/loopforge/conversation-cli bash "$installer_file" >&2`
 }
 
 // Node-based CLIs call getpwuid even when HOME is already set. Numeric

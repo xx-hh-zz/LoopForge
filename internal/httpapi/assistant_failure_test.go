@@ -14,19 +14,21 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 	"agentflow/internal/runtime"
 	"github.com/gin-gonic/gin"
 )
 
 func TestAssistantCLIReportsTerminalFailuresWithoutResult(t *testing.T) {
+	const rejectedCodeBuddyKey = "CodeBuddy 拒绝了你的 API Key"
 	for _, tc := range []struct {
 		name, output, want string
 	}{
 		{"max turns in assistant text", `{"type":"assistant","message":{"content":[{"type":"text","text":"Max turns (30) exceeded"}]}}`, "执行轮数上限"},
 		{"max turns result", `{"type":"result","is_error":true,"result":"Max turns (30) exceeded"}`, "执行轮数上限"},
-		{"auth event", `{"type":"error","error":"Unauthorized: test-private-key"}`, "凭据无效或已过期"},
-		{"structured auth event", `{"type":"error","error":{"message":"Invalid API key: test-private-key"}}`, "凭据无效或已过期"},
-		{"auth result", `{"type":"result","is_error":true,"result":"Unauthorized: test-private-key"}`, "凭据无效或已过期"},
+		{"auth event", `{"type":"error","error":"Unauthorized: test-private-key"}`, rejectedCodeBuddyKey},
+		{"structured auth event", `{"type":"error","error":{"message":"Invalid API key: test-private-key"}}`, rejectedCodeBuddyKey},
+		{"auth result", `{"type":"result","is_error":true,"result":"Unauthorized: test-private-key"}`, rejectedCodeBuddyKey},
 		{"missing result", `{"type":"assistant","message":{"content":[{"type":"text","text":"正在检查代码"}]}}`, "未返回完整回答"},
 		{"other event", `{"type":"error","error":"upstream unavailable: test-private-key"}`, "模型服务暂时不可用"},
 	} {
@@ -128,6 +130,25 @@ func TestAssistantClaudeRecoversReplyFromEmptySuccessfulResult(t *testing.T) {
 	}
 }
 
+func TestAssistantWorkspaceCodeBuddyKeepsParentReplyAfterChildResult(t *testing.T) {
+	reply, _, err := runAssistantCLI(t.Context(), assistantCLIRequest{
+		Executor: "codebuddy", Prompt: "test", SessionRoot: t.TempDir(),
+		Workspace: true, Native: true, RemoteBinary: true,
+		Execute: func(_ context.Context, _ string, _ runtime.CommandSpec, _ runtime.RunCredentials, sink runtime.EventSink) (string, error) {
+			for _, line := range []string{
+				`{"type":"result","result":"parent reply"}`,
+				`{"type":"result","parent_tool_use_id":"child","result":"child result","is_error":true}`,
+			} {
+				sink(domain.TelemetryEvent{Name: "process.stdout", Message: line})
+			}
+			return "", nil
+		},
+	}, domain.User{ID: 1, CodeBuddyAPIKey: "test"}, nil)
+	if err != nil || reply != "parent reply" {
+		t.Fatalf("got reply = %q, error = %v", reply, err)
+	}
+}
+
 func TestAssistantGenerationFailurePreservesCancellationAndDeadline(t *testing.T) {
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		_, err := decodeAssistantCLIResult("", false, cause, []string{"process stopped"})
@@ -138,6 +159,27 @@ func TestAssistantGenerationFailurePreservesCancellationAndDeadline(t *testing.T
 		if status != http.StatusGatewayTimeout || !strings.Contains(message, "取消或超时") {
 			t.Fatalf("status=%d message=%q", status, message)
 		}
+	}
+}
+
+func TestAssistantWorkspaceBindFailuresStaySpecific(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		err        error
+	}{
+		{"live foreign bind", "WORKSPACE_BOUND_ELSEWHERE", fmt.Errorf("%w: %w", runtime.ErrConversationNotStarted, engine.ErrConversationWorkspaceBound)},
+		{"dead host without snapshot", "WORKSPACE_REBOUND", fmt.Errorf("%w: %w", runtime.ErrConversationNotStarted, engine.ErrConversationWorkspaceLost)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, message := assistantGenerationFailure(context.Background(), tc.err)
+			if status != http.StatusServiceUnavailable || !strings.Contains(message, "工作区") || strings.Contains(message, "诊断信息") {
+				t.Fatalf("status=%d message=%q", status, message)
+			}
+			failure := classifyAssistantFailure(context.Background(), tc.err)
+			if failure.Code != tc.code {
+				t.Fatalf("code=%s", failure.Code)
+			}
+		})
 	}
 }
 

@@ -1,12 +1,14 @@
 package runtime
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"agentflow/internal/domain"
@@ -89,6 +91,10 @@ type AgentCLICommandOptions struct {
 	// Resume is the CLI's own session ID to continue; empty starts one.
 	Resume string
 	Prompt string
+	// ImagePaths are already staged in the conversation's attachment directory.
+	ImagePaths []string
+	// Historical images remain available through the session journal or path.
+	ImageInput bool
 	// SystemPrompt is the system prompt body; SystemPromptFile is the same
 	// text as a path the process can read.
 	SystemPrompt, SystemPromptFile string
@@ -101,11 +107,68 @@ type AgentCLICommandOptions struct {
 	RunnerLogin bool
 	// AgentFile is Kimi Code's chat agent definition (WriteKimiChatAgent).
 	AgentFile string
+	// CursorACP keeps a resumed Cursor session on its original transport.
+	CursorACP bool
 }
 
-// AgentCLICommand builds the argv of an agent CLI turn; the caller adds
+// AgentCLICommand builds the command for an agent CLI turn; the caller adds
 // credential bindings and the HOME policy.
 func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
+	command, _ := agentCLICommand(kind, o, nil)
+	return command
+}
+
+// AgentCLIConversationInput holds prompt data handled by the caller or staged
+// as a native attachment for the duration of one conversation turn.
+type AgentCLIConversationInput struct {
+	ACPPrompt  *string
+	root       string
+	dir        string
+	paths      []string
+	promptFile string
+}
+
+func (i *AgentCLIConversationInput) Close() {
+	if i.dir != "" {
+		_ = os.RemoveAll(i.dir)
+	}
+}
+
+// StageAgentCLIConversationCommand prepares the native command and any
+// long-prompt input the caller must drive or clean up after execution.
+func StageAgentCLIConversationCommand(root, kind string, o AgentCLICommandOptions) (CommandSpec, *AgentCLIConversationInput, error) {
+	input := &AgentCLIConversationInput{root: root}
+	command, err := agentCLICommand(kind, o, input)
+	if err != nil {
+		input.Close()
+		return CommandSpec{}, nil, err
+	}
+	return command, input, nil
+}
+
+func (i *AgentCLIConversationInput) stageText(prompt string, limit int) error {
+	parent := filepath.Join(i.root, conversationPromptInputDir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	var err error
+	i.dir, err = os.MkdirTemp(parent, "turn-")
+	if err != nil {
+		return err
+	}
+	for len(prompt) > 0 {
+		end := ConversationTextChunkLen(prompt, limit, i.root)
+		path := filepath.Join(i.dir, "prompt-"+strconv.Itoa(len(i.paths)+1)+".md")
+		if err := os.WriteFile(path, []byte(prompt[:end]), 0o600); err != nil {
+			return err
+		}
+		i.paths = append(i.paths, path)
+		prompt = prompt[end:]
+	}
+	return nil
+}
+
+func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConversationInput) (CommandSpec, error) {
 	binary := strings.TrimSpace(o.Binary)
 	if binary == "" {
 		binary = AgentCLIBinary(kind)
@@ -114,7 +177,7 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 	effort := strings.TrimSpace(o.Effort)
 	resume := strings.TrimSpace(o.Resume)
 	prompt := o.Prompt
-	// A chat session keeps the prompt of its first turn; SOP invocations
+	// A chat session keeps the prompt of its first turn; LOOP invocations
 	// are independent processes that each receive it.
 	inline := !agentCLINativeSystemPrompt(kind) && !(o.Chat && kind == AgentCLIKimi)
 	if inline && !(o.Chat && resume != "") {
@@ -126,14 +189,25 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 		}
 		prompt = AgentCLITaskPrompt(o.SystemPrompt, systemFile, prompt)
 	}
+	promptArgs, stdin, err := agentCLIPromptInput(kind, prompt, input, o.CursorACP)
+	if err != nil {
+		return CommandSpec{}, err
+	}
 	extra := append([]string{}, o.Extra...)
 	var argv []string
 	var stdin io.Reader
 	readOnly := o.Chat && !o.Workspace
 	options := AgentCLIOptions{Model: model, Effort: effort, ReadOnly: readOnly}
+	if input != nil {
+		options.PromptFile = input.promptFile
+	}
+	switch kind {
+	case AgentCLIOpenCode, AgentCLIPi, AgentCLIKimi, AgentCLIDeepSeek:
+		options.ImageInput = o.ImageInput || len(o.ImagePaths) > 0
+	}
 	switch kind {
 	case AgentCLIOpenCode:
-		argv = []string{binary, "run", "--format", "json", "--thinking"}
+		argv = append([]string{binary}, openCodeRunArgs...)
 		if model != "" {
 			argv = append(argv, "-m", "agentflow/"+model)
 		}
@@ -144,20 +218,31 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 			argv = append(argv, "--variant", effort)
 		}
 		options.SystemPromptFile = o.SystemPromptFile
-		argv = append(append(argv, extra...), prompt)
+		argv = append(argv, extra...)
+		if len(o.ImagePaths) > 0 {
+			for _, path := range o.ImagePaths {
+				argv = append(argv, "--file", path)
+			}
+			// --file accepts an array. Keep the prompt out of that array.
+			argv = append(argv, "--")
+		}
+		argv = append(argv, promptArgs...)
 	case AgentCLICursor:
 		// Chat relies on the deny rules of .cursor/cli-config.json; --force
 		// still approves the MCP tools.
 		argv = []string{binary, "-p", "--output-format", "stream-json", "--stream-partial-output", "--trust", "--force", "--approve-mcps"}
+		if acp {
+			argv = []string{binary, "--trust", "--force", "--approve-mcps"}
+		}
 		if model != "" {
 			// ApplyAgentCLICredential re-resolves this against the owner's
 			// saved catalog, which only the credential carries.
 			argv = append(argv, "--model", CursorModelID(model, effort, nil))
 		}
-		if resume != "" {
+		if resume != "" && !acp {
 			argv = append(argv, "--resume", resume)
 		}
-		argv = append(append(argv, extra...), prompt)
+		argv = append(append(argv, extra...), promptArgs...)
 	case AgentCLIAntigravity:
 		// Chat deny rules travel as --settings (ApplyAgentCLICredential);
 		// they hold even with --dangerously-skip-permissions.
@@ -177,7 +262,7 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 		if resume != "" {
 			argv = append(argv, "--conversation", resume)
 		}
-		argv = append(append(argv, extra...), "-p", prompt)
+		argv = append(append(argv, extra...), promptArgs...)
 	case AgentCLIKimi:
 		argv = []string{binary, "--output-format", "stream-json"}
 		if model != "" {
@@ -193,7 +278,7 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 			// The session keeps the agent, so resumed turns cannot pass it again.
 			argv = append(argv, "--agent-file", o.AgentFile)
 		}
-		argv = append(append(argv, extra...), "-p", prompt)
+		argv = append(append(argv, extra...), promptArgs...)
 	case AgentCLIPi:
 		session := resume
 		if session == "" {
@@ -221,7 +306,13 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 		if readOnly {
 			argv = append(argv, "--exclude-tools", "bash,edit,write")
 		}
-		argv = append(append(argv, extra...), prompt)
+		argv = append(argv, extra...)
+		if len(o.ImagePaths) > 0 {
+			for _, path := range o.ImagePaths {
+				argv = append(argv, "@"+path)
+			}
+		}
+		argv = append(argv, promptArgs...)
 	case AgentCLIDeepSeek:
 		mode := "danger-full-access"
 		if readOnly {
@@ -245,9 +336,13 @@ func AgentCLICommand(kind string, o AgentCLICommandOptions) CommandSpec {
 		if readOnly {
 			disallowed = zcodeChatDisallowedTools
 		}
-		argv = []string{binary, "--prompt", prompt, "--output-format", "stream-json", "--mode", "yolo", "--no-color", "--disallowed-tools", disallowed}
+		argv = append([]string{binary}, promptArgs...)
+		argv = append(argv, "--output-format", "stream-json", "--mode", "yolo", "--no-color", "--disallowed-tools", disallowed)
 		if resume != "" {
 			argv = append(argv, "--resume", resume)
+		}
+		for _, path := range o.ImagePaths {
+			argv = append(argv, "--attach", path)
 		}
 		argv = append(argv, extra...)
 	}

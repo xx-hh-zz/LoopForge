@@ -18,6 +18,9 @@ func (r mrDeliveryStateRow) toDomain() domain.MRDeliveryState {
 		MRProject: r.MRProject, MRIID: r.MRIID, MRURL: r.MRURL, State: r.State,
 		TargetBranch: r.TargetBranch, IssueID: r.IssueID,
 	}
+	if r.RegisteredBy != nil {
+		item.RegisteredBy = *r.RegisteredBy
+	}
 	if r.MergedAt != nil {
 		item.MergedAt = r.MergedAt.UTC()
 	}
@@ -91,6 +94,17 @@ func (r *DeliveryRepo) EnsureMRDeliveryState(project string, iid int, url, issue
 	})
 }
 
+// SetMRDeliveryRegisteredBy records who registered an MR the first time; a
+// later registration by someone else keeps the original user.
+func (r *DeliveryRepo) SetMRDeliveryRegisteredBy(project string, iid int, userID int64) error {
+	if project == "" || iid <= 0 || userID <= 0 {
+		return nil
+	}
+	return r.DB.Table("mr_delivery_states").
+		Where("mr_project = ? AND mr_iid = ? AND registered_by IS NULL", project, iid).
+		Update("registered_by", userID).Error
+}
+
 func (r *DeliveryRepo) UpdateMRDeliveryState(project string, iid int, state string, targetBranch string, mergedAt, checkedAt time.Time) error {
 	if project == "" || iid <= 0 {
 		return nil
@@ -153,7 +167,7 @@ func (r *DeliveryRepo) MarkIssueDelivered(issueID, mrURL string, deliveredAt tim
 	return r.markIssueDelivered(issueID, singleDeliveryMR(mrURL), deliveredAt, false)
 }
 
-// MarkIssueDeliveredFromSOP locks a work item after a new SOP run succeeds.
+// MarkIssueDeliveredFromSOP locks a work item after a new LOOP run succeeds.
 // Unlike MarkIssueDelivered, it may lock a human-reopened item again.
 func (r *DeliveryRepo) MarkIssueDeliveredFromSOP(issueID, mrURL string, deliveredAt time.Time) error {
 	return r.MarkIssueDeliveredFromSOPMRs(issueID, singleDeliveryMR(mrURL), deliveredAt)
@@ -172,7 +186,7 @@ func singleDeliveryMR(mrURL string) []domain.DeliveryMR {
 		return nil
 	}
 	mr := domain.DeliveryMR{URL: mrURL}
-	if project, iid, _, ok := domain.ParseGongfengMR(mrURL); ok {
+	if project, iid, _, ok := domain.ParseDeliveryMRURL(mrURL); ok {
 		mr.Project, mr.IID = project, iid
 	}
 	return []domain.DeliveryMR{mr}
@@ -183,7 +197,7 @@ func singleDeliveryMR(mrURL string) []domain.DeliveryMR {
 func (r *DeliveryRepo) registerDeliveryMR(issueID string, mr domain.DeliveryMR, at time.Time) string {
 	project, iid := mr.Project, mr.IID
 	if project == "" || iid <= 0 {
-		if p, n, _, ok := domain.ParseGongfengMR(mr.URL); ok {
+		if p, n, _, ok := domain.ParseDeliveryMRURL(mr.URL); ok {
 			project, iid = p, n
 		}
 	}
@@ -206,30 +220,10 @@ func (r *DeliveryRepo) markIssueDelivered(issueID string, mrs []domain.DeliveryM
 	if !ok {
 		return nil
 	}
-	// A manually closed issue is an explicit terminal state. Background MR
-	// polling and stale SOP callbacks must not change it.
-	if issue.ManuallyClosed() {
-		return nil
-	}
 	if deliveredAt.IsZero() {
 		deliveredAt = time.Now().UTC()
 	}
-	// A human reopen must stay open until a new SOP succeeds. MR poll / reconcile
-	// uses "now" as checkedAt and would otherwise immediately lock the item again.
-	if strings.EqualFold(issue.DeliveryState, "reopened") && !fromSOP {
-		return nil
-	}
-	// Poll / reconcile may see leftover MRs from earlier SOP runs. Those rows
-	// stay in mr_delivery_states for analytics, but must not replace the
-	// work item's delivery MRs.
-	if !fromSOP {
-		for _, mr := range mrs {
-			if len(issue.DeliveryMRList()) > 0 && !issue.HasDeliveryMR(mr.URL) {
-				return nil
-			}
-		}
-	}
-	if issue.DeliveryState == "merged" && !deliveredAt.After(issue.DeliveryUpdatedAt) {
+	if issueDeliverySkipped(issue, mrs, deliveredAt, fromSOP) {
 		return nil
 	}
 	issue.DeliveryState = "merged"
@@ -260,6 +254,32 @@ func (r *DeliveryRepo) markIssueDelivered(issueID string, mrs []domain.DeliveryM
 	return r.issues.PutIssue(issue)
 }
 
+// issueDeliverySkipped reports whether a delivery signal must leave the work
+// item untouched. deliveredAt must already be resolved (non-zero).
+func issueDeliverySkipped(issue domain.Issue, mrs []domain.DeliveryMR, deliveredAt time.Time, fromSOP bool) bool {
+	// A manually closed issue is an explicit terminal state. Background MR
+	// polling and stale LOOP callbacks must not change it.
+	if issue.ManuallyClosed() {
+		return true
+	}
+	// A human reopen must stay open until a new LOOP succeeds. MR poll / reconcile
+	// uses "now" as checkedAt and would otherwise immediately lock the item again.
+	if strings.EqualFold(issue.DeliveryState, "reopened") && !fromSOP {
+		return true
+	}
+	// Poll / reconcile may see leftover MRs from earlier LOOP runs. Those rows
+	// stay in mr_delivery_states for analytics, but must not replace the
+	// work item's delivery MRs.
+	if !fromSOP {
+		for _, mr := range mrs {
+			if len(issue.DeliveryMRList()) > 0 && !issue.HasDeliveryMR(mr.URL) {
+				return true
+			}
+		}
+	}
+	return issue.DeliveryState == "merged" && !deliveredAt.After(issue.DeliveryUpdatedAt)
+}
+
 func (r *DeliveryRepo) ReopenDeliveredIssue(issueID string) (domain.Issue, error) {
 	issue, ok := r.issues.Issue(strings.TrimSpace(issueID))
 	if !ok {
@@ -287,7 +307,7 @@ func (r *DeliveryRepo) ReopenDeliveredIssue(issueID string) (domain.Issue, error
 
 // ReconcileMergedMRDeliveries applies terminal delivery state for MR rows that
 // were already merged before this version was deployed. Human-reopened items
-// stay open until a new SOP succeeds.
+// stay open until a new LOOP succeeds.
 func (r *DeliveryRepo) ReconcileMergedMRDeliveries() error {
 	var rows []mrDeliveryStateRow
 	if err := r.DB.Where("state = 'merged' AND issue_id <> '' AND issue_id <> ?", domain.BaselinePromoteIssueID).Find(&rows).Error; err != nil {
@@ -344,7 +364,7 @@ func (r *DeliveryRepo) ReconcileUnlinkedDeliveryMRs() error {
 	return nil
 }
 
-// ReconcileCompletedDeliveries locks issues whose latest SOP already succeeded
+// ReconcileCompletedDeliveries locks issues whose latest LOOP already succeeded
 // but were created before delivery locking shipped.
 func (r *DeliveryRepo) ReconcileCompletedDeliveries() error {
 	for _, issue := range r.issues.Issues() {
@@ -502,7 +522,7 @@ func (r *DeliveryRepo) promoteIntegratedIssues(project string, promoteAt time.Ti
 			if !strings.EqualFold(mr.State, "integrated") {
 				continue
 			}
-			proj, _, _, ok := domain.ParseGongfengMR(mr.URL)
+			proj, _, _, ok := domain.ParseDeliveryMRURL(mr.URL)
 			if !ok || !strings.EqualFold(strings.TrimSpace(proj), project) {
 				continue
 			}
@@ -514,7 +534,7 @@ func (r *DeliveryRepo) promoteIntegratedIssues(project string, promoteAt time.Ti
 	return nil
 }
 
-// recoverUnlinkedDeliveryMRs reads the issue's latest succeeded SOP. Branch
+// recoverUnlinkedDeliveryMRs reads the issue's latest succeeded LOOP. Branch
 // lookup already ran at delivery time; this pass only recovers MR URLs quoted
 // in artifacts so a missed link can be attached without reopening the item.
 func (r *DeliveryRepo) recoverUnlinkedDeliveryMRs(issue domain.Issue) []domain.DeliveryMR {
@@ -583,7 +603,7 @@ func (r *DeliveryRepo) demoteIssueToBaseline(issueID, mrURL string) error {
 }
 
 func (r *DeliveryRepo) lookupMRDeliveryState(mrURL string) string {
-	project, iid, _, ok := domain.ParseGongfengMR(mrURL)
+	project, iid, _, ok := domain.ParseDeliveryMRURL(mrURL)
 	if !ok {
 		return ""
 	}
@@ -713,12 +733,50 @@ func (r *DeliveryRepo) ListMRDeliveryStates() ([]domain.MRDeliveryState, error) 
 	return out, nil
 }
 
+func (r *DeliveryRepo) mrArtifactRunIDExpression() (string, error) {
+	const artifactRunID = "run_artifacts.run_id"
+	if !r.isMySQL() {
+		return artifactRunID, nil
+	}
+
+	var runCharset, runCollation, artifactCharset, artifactCollation string
+	err := r.DB.Raw(`
+		SELECT r.character_set_name, r.collation_name, a.character_set_name, a.collation_name
+		FROM information_schema.columns AS r
+		JOIN information_schema.columns AS a ON a.table_schema = r.table_schema
+		WHERE r.table_schema = DATABASE()
+			AND r.table_name = 'runs' AND r.column_name = 'id'
+			AND a.table_name = 'run_artifacts' AND a.column_name = 'run_id'
+	`).Row().Scan(&runCharset, &runCollation, &artifactCharset, &artifactCollation)
+	if err != nil {
+		return "", fmt.Errorf("read MR delivery join collations: %w", err)
+	}
+	if runCollation == artifactCollation {
+		return artifactRunID, nil
+	}
+
+	// Match the primary key's collation where possible so MySQL can look up
+	// the run by its index. Legacy utf8mb3 run IDs instead widen to utf8mb4
+	// when compared with an artifact ID, keeping the comparison lossless.
+	collation := "utf8mb4_unicode_ci"
+	if runCharset == artifactCharset || runCharset == "utf8mb4" {
+		if !validCollationName(runCollation) {
+			return "", fmt.Errorf("invalid MR delivery run ID collation %q", runCollation)
+		}
+		collation = runCollation
+	}
+	expression := artifactRunID
+	if runCharset != artifactCharset && artifactCharset != "utf8mb4" {
+		expression = "CONVERT(" + artifactRunID + " USING utf8mb4)"
+	}
+	return expression + " COLLATE " + collation, nil
+}
+
 // DiscoverMRDeliveryStatesFromArtifacts registers MR links found in run artifacts.
 func (r *DeliveryRepo) DiscoverMRDeliveryStatesFromArtifacts() error {
-	type artifactHit struct {
-		runID  string
-		name   string
-		nodeID string
+	runIDJoin, err := r.mrArtifactRunIDExpression()
+	if err != nil {
+		return err
 	}
 	var rows []struct {
 		ExecutionContext string `gorm:"column:execution_context"`
@@ -727,7 +785,7 @@ func (r *DeliveryRepo) DiscoverMRDeliveryStatesFromArtifacts() error {
 		Content          string `gorm:"column:content"`
 	}
 	if err := r.DB.Table("run_artifacts").
-		Joins("JOIN runs r ON r.id = run_artifacts.run_id").
+		Joins("JOIN runs r ON r.id = "+runIDJoin).
 		Where("run_artifacts.content LIKE ? AND (run_artifacts.name IN ('mr-body','e2e-report','closeout') OR run_artifacts.node_id='mr' OR run_artifacts.name LIKE '%mr%') AND run_artifacts.name NOT LIKE '%patch%' AND run_artifacts.name NOT LIKE '%diff%'", "%merge_requests/%").
 		Select("r.execution_context AS execution_context, run_artifacts.name AS name, run_artifacts.node_id AS node_id, run_artifacts.content AS content").
 		Find(&rows).Error; err != nil {
@@ -843,18 +901,12 @@ func requirementPhaseMeasurements(run domain.Run, fallback domain.WorkflowDefini
 			continue
 		}
 		definition := definitions[nodeID]
-		// A composed SOP node encloses its child Run. Counting both would
+		// A composed LOOP node encloses its child Run. Counting both would
 		// duplicate the same wall-clock time in requirement phase totals.
 		if definition.Type == "sop" {
 			continue
 		}
-		stage, source := strings.TrimSpace(definition.MetricStage), "explicit"
-		if !frozenDefinition {
-			source = "inferred"
-		}
-		if stage == "" {
-			stage, source = inferLegacyMetricStage(nodeID, definition.Name, lane), "inferred"
-		}
+		stage, source := nodeMetricStage(nodeID, definition, lane, frozenDefinition)
 		if stage == "clarification" && (result.clarificationStart.IsZero() || nodeRun.StartedAt.Before(result.clarificationStart)) {
 			result.clarificationStart, result.clarificationStartSource = nodeRun.StartedAt, source
 		}
@@ -895,6 +947,20 @@ func requirementPhaseMeasurements(run domain.Run, fallback domain.WorkflowDefini
 		return result.evidence[i].NodeID < result.evidence[j].NodeID
 	})
 	return result
+}
+
+// nodeMetricStage resolves which requirement phase a node counts toward and
+// where that answer came from. An explicit MetricStage is "explicit" only when
+// it was read from the Run's frozen workflow snapshot; a blank one falls back
+// to inferring the stage from the node ID, name and lane.
+func nodeMetricStage(nodeID string, definition domain.WorkflowNode, lane string, frozenDefinition bool) (stage, source string) {
+	if stage = strings.TrimSpace(definition.MetricStage); stage == "" {
+		return inferLegacyMetricStage(nodeID, definition.Name, lane), "inferred"
+	}
+	if !frozenDefinition {
+		return stage, "inferred"
+	}
+	return stage, "explicit"
 }
 
 func inferLegacyMetricStage(nodeID, name, lane string) string {
@@ -1062,11 +1128,11 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 		acc.item.Tokens += run.Usage.TotalTokens
 		acc.item.CostUSD += run.Usage.CostUSD
 		acc.costKnown = acc.costKnown && usageCostKnown(run.Usage)
-		// A child SOP run lies inside its parent's SOP node: its usage, phases
+		// A child LOOP run lies inside its parent's LOOP node: its usage, phases
 		// and reworks count, but not as another run or another stretch of time.
 		if run.IsWorkspace() {
-			// A conversation workspace has no SOP graph: only its usage and
-			// active period count, never as an SOP run or phase sample.
+			// A conversation workspace has no LOOP graph: only its usage and
+			// active period count, never as a LOOP run or phase sample.
 			if acc.firstRunAt.IsZero() || run.CreatedAt.Before(acc.firstRunAt) {
 				acc.firstRunAt = run.CreatedAt
 			}
@@ -1137,6 +1203,8 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 		run := acc.latestRun
 		acc.item.RunID = run.ID
 		acc.item.RunStatus = run.Status
+		acc.item.AwaitingApproval = analyticsWaitsForApproval(run)
+		acc.item.Paused = run.Status == "waiting" && run.PauseRequested
 		acc.item.SOPSucceeded = !run.IsWorkspace() && run.Status == "succeeded"
 		acc.item.DirectDelivery = run.IsWorkspace()
 		acc.item.WorkflowID = run.WorkflowID
@@ -1158,7 +1226,7 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 		acc.item.RunCount = acc.runCount
 		acc.item.FailedRuns = acc.failedRuns
 		acc.item.Reworks = acc.reworks
-		// 执行耗时为该需求全部执行按 SOP 节点求和的累计值；周期耗时为首次执行开始到最后一次执行结束。
+		// 执行耗时为该需求全部执行按 LOOP 节点求和的累计值；周期耗时为首次执行开始到最后一次执行结束。
 		acc.item.ExecutionDurationMs = acc.execDuration
 		if !acc.clarificationStart.IsZero() && !acc.developmentStart.IsZero() && !acc.developmentStart.Before(acc.clarificationStart) {
 			acc.clarificationDuration = acc.developmentStart.Sub(acc.clarificationStart).Milliseconds()
@@ -1197,6 +1265,8 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 		acc.item.Lanes = compactDeliveryLanes(BuildRequirementSnapshot(issues[issueID], project, acc.runs, nil, workflowDefs, now).Lanes)
 		if issue, ok := issues[issueID]; ok {
 			acc.item.Title = issue.Title
+			acc.item.ProjectID = issue.ProjectID
+			acc.item.IssueNumber = issue.Number
 			acc.item.Source = issue.Source
 			if acc.item.Source == "" {
 				acc.item.Source = "local"
@@ -1231,6 +1301,26 @@ func (r *DeliveryRepo) buildDeliveries(filter domain.AnalyticsFilter, now time.T
 	})
 	r.applyMRDeliveryStates(out, mrsByIssue, issues)
 	return out
+}
+
+// overlayIssueMRState merges the state the work item itself recorded for
+// the MR at url into the looked-up state: an empty/unknown lookup falls back
+// to the recorded state, otherwise the recorded state may only upgrade it
+// (see domain.EffectiveAnalyticsMRState).
+func overlayIssueMRState(state, url string, own []domain.DeliveryMR) string {
+	for _, mr := range own {
+		if !domain.SameGongfengMR(mr.URL, url) {
+			continue
+		}
+		if state == "" || state == "unknown" {
+			if mr.State != "" {
+				return mr.State
+			}
+			return state
+		}
+		return domain.EffectiveAnalyticsMRState(state, mr.State)
+	}
+	return state
 }
 
 func (r *DeliveryRepo) applyMRDeliveryStates(items []domain.AnalyticsDelivery, mrsByIssue map[string][]mrRef, issues map[string]domain.Issue) {
@@ -1289,10 +1379,11 @@ func (r *DeliveryRepo) applyMRDeliveryStates(items []domain.AnalyticsDelivery, m
 		// merged > integrated > opened/closed 取最新的一个。
 		preferProject, preferIID := "", 0
 		if issue, ok := issues[items[i].IssueID]; ok {
-			if p, iid, _, ok := domain.ParseGongfengMR(issue.DeliveryMRURL); ok {
+			if p, iid, _, ok := domain.ParseDeliveryMRURL(issue.DeliveryMRURL); ok {
 				preferProject, preferIID = p, iid
 			}
 		}
+		own := issues[items[i].IssueID].DeliveryMRList()
 		var best *mrRef
 		bestState := ""
 		items[i].MRs = nil
@@ -1307,18 +1398,7 @@ func (r *DeliveryRepo) applyMRDeliveryStates(items []domain.AnalyticsDelivery, m
 			if ok {
 				mr.State = classify(st)
 			}
-			for _, own := range issues[items[i].IssueID].DeliveryMRList() {
-				if domain.SameGongfengMR(own.URL, mr.URL) {
-					if mr.State == "" || mr.State == "unknown" {
-						if own.State != "" {
-							mr.State = own.State
-						}
-					} else {
-						mr.State = domain.EffectiveAnalyticsMRState(mr.State, own.State)
-					}
-					break
-				}
-			}
+			mr.State = overlayIssueMRState(mr.State, mr.URL, own)
 			key := domain.MRDeliveryKey{Project: strings.ToLower(ref.project), IID: ref.iid}
 			if !seen[key] {
 				items[i].MRs = append(items[i].MRs, mr)

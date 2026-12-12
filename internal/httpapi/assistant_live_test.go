@@ -10,9 +10,32 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestPersistedAssistantSSEPublishesWorkspaceChangesWithoutThoughts(t *testing.T) {
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	g := domain.AssistantGeneration{ID: "persisted-switch", Status: "running", RuntimeMode: domain.AssistantModeWorkspace, WorkspaceRunID: "prior-workspace"}
+	calls := 0
+	streamPersistedAssistantGeneration(c, g, func() (domain.AssistantGeneration, bool) {
+		calls++
+		next := g
+		switch calls {
+		case 1:
+			next.WorkspaceRunID = "next-workspace"
+		default:
+			next.Status = "completed"
+		}
+		return next, true
+	})
+	if body := response.Body.String(); !strings.Contains(body, `"workspaceRunId":"next-workspace"`) {
+		t.Fatalf("workspace switch missing from SSE: %s", body)
+	}
+}
 
 func TestAssistantSSERecoversEvictedTokensAndDisconnectKeepsModelRunning(t *testing.T) {
 	h, user := workbenchFixture(t)
@@ -113,11 +136,11 @@ func TestAssistantProgressReplyContinuesAndHasBoundedFailure(t *testing.T) {
 			h.generate = func(_ context.Context, _ string, _ domain.User) (string, error) {
 				calls++
 				if stuck || calls == 1 {
-					return "稍等，我先查看项目里的 SOP。", nil
+					return "稍等，我先查看项目里的 LOOP。", nil
 				}
-				return "项目中已有后端研发 SOP，共四个节点。", nil
+				return "项目中已有后端研发 LOOP，共四个节点。", nil
 			}
-			c, rec := workbenchContext(user, "POST", "/api/assistant/chat", bytes.NewBufferString(`{"sessionId":"progress-check","projectId":"workbench","messages":[{"role":"user","content":"查看已有 SOP 并给出结果"}]}`))
+			c, rec := workbenchContext(user, "POST", "/api/assistant/chat", bytes.NewBufferString(`{"sessionId":"progress-check","projectId":"workbench","messages":[{"role":"user","content":"查看已有 LOOP 并给出结果"}]}`))
 			h.chat(c)
 			if stuck {
 				if rec.Code != 502 || calls != 3 {
@@ -139,5 +162,56 @@ func TestAssistantProgressReplyContinuesAndHasBoundedFailure(t *testing.T) {
 	}
 	if assistantProgressOnly("稍等", []assistantMessage{{Role: "user", Content: "只回复：稍等"}}) {
 		t.Fatal("literal response retried")
+	}
+}
+
+func TestPersistedGenerationStreamPublishesCancelWithoutNewTokens(t *testing.T) {
+	var cancelled, finished atomic.Bool
+	g := domain.AssistantGeneration{ID: "remote-cancel-only", Status: "running"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _ := gin.CreateTestContext(w)
+		c.Request = r
+		serveAssistantGenerationStream(c, g, func() (domain.AssistantGeneration, bool) {
+			current := g
+			current.CancelRequested = cancelled.Load()
+			if finished.Load() {
+				current.Status = "cancelled"
+			}
+			return current, true
+		})
+	}))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 3 * time.Second
+	response, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	scanner := bufio.NewScanner(response.Body)
+	read := func() domain.AssistantGeneration {
+		t.Helper()
+		for scanner.Scan() {
+			if strings.HasPrefix(scanner.Text(), "data: ") {
+				var current domain.AssistantGeneration
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(scanner.Text(), "data: ")), &current); err != nil {
+					t.Fatal(err)
+				}
+				return current
+			}
+		}
+		t.Fatal("missing state-only SSE update", scanner.Err())
+		return domain.AssistantGeneration{}
+	}
+	if read().CancelRequested {
+		t.Fatal("initial state unexpectedly stopping")
+	}
+	cancelled.Store(true)
+	if current := read(); !current.CancelRequested || current.Status != "running" {
+		t.Fatalf("missing stopping state: %+v", current)
+	}
+	finished.Store(true)
+	if read().Status != "cancelled" {
+		t.Fatal("missing actual stopped state")
 	}
 }

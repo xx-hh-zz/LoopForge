@@ -5,7 +5,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -112,8 +114,8 @@ type npmPackageJSON struct {
 
 // DetectFrontendProject reports whether workspace looks like a frontend (or
 // already-built static site). Non-frontend repos should skip preview instead
-// of inventing a page or failing the SOP.
-func DetectFrontendProject(root string) (bool, string) {
+// of inventing a page or failing the LOOP.
+func DetectFrontendProject(root string, excludedDirs ...string) (bool, string) {
 	root = strings.TrimSpace(root)
 	if root == "" {
 		return false, "工作区为空"
@@ -139,12 +141,8 @@ func DetectFrontendProject(root string) (bool, string) {
 		if rel == "." {
 			return nil
 		}
-		name := d.Name()
 		if d.IsDir() {
-			if previewDetectSkipDirs[strings.ToLower(name)] {
-				return fs.SkipDir
-			}
-			if strings.Count(filepath.ToSlash(rel), "/") >= maxPreviewDetectDepth {
+			if previewDetectSkipDir(d.Name(), rel) || slices.Contains(excludedDirs, path) {
 				return fs.SkipDir
 			}
 			return nil
@@ -153,18 +151,12 @@ func DetectFrontendProject(root string) (bool, string) {
 		if files > maxPreviewDetectFiles {
 			return fs.SkipAll
 		}
-		lower := strings.ToLower(name)
-		if frontendIndexNames[lower] || frontendConfigFiles[lower] {
-			found = true
-			evidence = filepath.ToSlash(rel)
-			return fs.SkipAll
-		}
-		if lower != "package.json" {
+		if !d.Type().IsRegular() {
 			return nil
 		}
-		if hit, why := packageJSONFrontend(path); hit {
+		if hit, why := frontendFileEvidence(path, rel, d.Name()); hit {
 			found = true
-			evidence = filepath.ToSlash(rel) + " (" + why + ")"
+			evidence = why
 			return fs.SkipAll
 		}
 		return nil
@@ -173,6 +165,34 @@ func DetectFrontendProject(root string) (bool, string) {
 		return true, evidence
 	}
 	return false, "未发现 Vite/webpack/Next 配置、前端依赖或 index.html"
+}
+
+// previewDetectSkipDir reports whether the directory at rel (relative to the
+// workspace root) should be pruned: well-known dependency/cache/VCS folders,
+// or anything at or beyond maxPreviewDetectDepth.
+func previewDetectSkipDir(name, rel string) bool {
+	if previewDetectSkipDirs[strings.ToLower(name)] {
+		return true
+	}
+	return strings.Count(filepath.ToSlash(rel), "/") >= maxPreviewDetectDepth
+}
+
+// frontendFileEvidence reports whether the file at path (rel relative to the
+// workspace root) marks the workspace as frontend, and the evidence string:
+// an index page or bundler config yields its slash path; a package.json with
+// frontend dependencies or scripts yields "<rel> (<reason>)".
+func frontendFileEvidence(path, rel, name string) (bool, string) {
+	lower := strings.ToLower(name)
+	if frontendIndexNames[lower] || frontendConfigFiles[lower] {
+		return true, filepath.ToSlash(rel)
+	}
+	if lower != "package.json" {
+		return false, ""
+	}
+	if hit, why := packageJSONFrontend(path); hit {
+		return true, filepath.ToSlash(rel) + " (" + why + ")"
+	}
+	return false, ""
 }
 
 func packageJSONFrontend(path string) (bool, string) {
@@ -192,9 +212,12 @@ func packageJSONFrontend(path string) (bool, string) {
 		}
 	}
 	for _, cmd := range pkg.Scripts {
-		lower := strings.ToLower(cmd)
+		words := strings.FieldsFunc(strings.ToLower(cmd), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' && r != '.'
+		})
+		script := " " + strings.Join(words, " ") + " "
 		for _, token := range frontendScriptTokens {
-			if strings.Contains(lower, token) {
+			if strings.Contains(script, " "+token+" ") {
 				return true, "scripts:" + token
 			}
 		}

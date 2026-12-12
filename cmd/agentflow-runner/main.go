@@ -24,11 +24,14 @@ func main() {
 	if runtime.RunMCPCallCLI(os.Args[1:]) {
 		return
 	}
+	if runtime.RunGitHelperCLI(os.Args[1:]) {
+		return
+	}
 	server := flag.String("server", "", "LoopForge server URL, e.g. https://workflow.example.com (or AGENTFLOW_SERVER_URL)")
 	token := flag.String("token", "", "runner bootstrap token (or AGENTFLOW_RUNNER_BOOTSTRAP_TOKEN)")
 	name := flag.String("name", "", "runner display name (default: hostname)")
 	statePath := flag.String("state", "", "state file path (default: ~/.agentflow-runner/state.json)")
-	workspace := flag.String("workspace", "", "default workspace root for tasks without their own path")
+	workspace := flag.String("workspace", "", "workspace root (defaults to AGENTFLOW_RUNNER_WORKSPACE or ~/.agentflow-runner/workspace)")
 	concurrency := flag.Int("concurrency", 1, "maximum concurrent tasks")
 	heartbeat := flag.Duration("heartbeat", 30*time.Second, "heartbeat interval")
 	longPoll := flag.Duration("long-poll", 35*time.Second, "client-side long-poll timeout; must exceed the server's")
@@ -38,12 +41,16 @@ func main() {
 	flag.Parse()
 	loadDotEnv()
 
+	workspaceRoot := strings.TrimSpace(os.Getenv("AGENTFLOW_RUNNER_WORKSPACE"))
+	if strings.TrimSpace(*workspace) != "" {
+		workspaceRoot = *workspace
+	}
 	cfg := runner.Config{
 		ServerURL:              firstNonEmpty(*server, os.Getenv("AGENTFLOW_SERVER_URL")),
 		BootstrapToken:         firstNonEmpty(*token, os.Getenv("AGENTFLOW_RUNNER_BOOTSTRAP_TOKEN")),
 		StatePath:              firstNonEmpty(*statePath, os.Getenv("AGENTFLOW_RUNNER_STATE_PATH")),
 		Name:                   firstNonEmpty(*name, os.Getenv("AGENTFLOW_RUNNER_NAME")),
-		DefaultWorkspaceRoot:   firstNonEmpty(*workspace, os.Getenv("AGENTFLOW_RUNNER_WORKSPACE")),
+		DefaultWorkspaceRoot:   workspaceRoot,
 		MaxConcurrency:         *concurrency,
 		HeartbeatInterval:      *heartbeat,
 		LongPollTimeout:        *longPoll,
@@ -51,18 +58,8 @@ func main() {
 		ManagedCLIRoot:         strings.TrimSpace(os.Getenv("AGENTFLOW_MANAGED_CLI_ROOT")),
 		DisableRunSandboxReuse: !*reuseSandbox,
 	}
-	if raw := strings.TrimSpace(os.Getenv("AGENTFLOW_RUNNER_CONCURRENCY")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			cfg.MaxConcurrency = parsed
-		}
-	}
-	if *labels != "" {
-		for _, label := range strings.Split(*labels, ",") {
-			if label = strings.TrimSpace(label); label != "" {
-				cfg.Labels = append(cfg.Labels, label)
-			}
-		}
-	}
+	cfg.MaxConcurrency = concurrencyFromEnv(cfg.MaxConcurrency)
+	cfg.Labels = parseLabels(*labels)
 
 	daemon, err := runner.New(cfg)
 	if err != nil {
@@ -85,6 +82,29 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("runner stopped")
+}
+
+// concurrencyFromEnv lets AGENTFLOW_RUNNER_CONCURRENCY override the flag value
+// when it holds a positive integer; anything else keeps fallback.
+func concurrencyFromEnv(fallback int) int {
+	if raw := strings.TrimSpace(os.Getenv("AGENTFLOW_RUNNER_CONCURRENCY")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+// parseLabels splits the comma-separated -labels flag, trimming blanks and
+// dropping empty entries. It returns nil when no label remains.
+func parseLabels(raw string) []string {
+	var labels []string
+	for _, label := range strings.Split(raw, ",") {
+		if label = strings.TrimSpace(label); label != "" {
+			labels = append(labels, label)
+		}
+	}
+	return labels
 }
 
 func firstNonEmpty(values ...string) string {

@@ -1,0 +1,116 @@
+name: LoopForge CI CD Failure Reporter
+
+on:
+  workflow_run:
+    workflows:
+      - "platform"
+      - "e2e"
+      - "validate"
+      - "release"
+      - "release-local"
+    types:
+      - completed
+
+permissions:
+  contents: none
+
+jobs:
+  report:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: self-hosted
+
+    steps:
+      - name: Determine failure type
+        id: meta
+        env:
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+        run: |
+          set -euo pipefail
+
+          case "$WORKFLOW_NAME" in
+            release|release-local)
+              FAILURE_TYPE="cd"
+              ;;
+            *)
+              FAILURE_TYPE="ci"
+              ;;
+          esac
+
+          echo "failure_type=$FAILURE_TYPE" >> "$GITHUB_OUTPUT"
+
+      - name: Report failure to LoopForge
+        env:
+          LOOPFORGE_API_URL: ${{ vars.LOOPFORGE_API_URL }}
+          LOOPFORGE_API_TOKEN: ${{ secrets.LOOPFORGE_API_TOKEN }}
+          LOOPFORGE_PROJECT_ID: ${{ vars.LOOPFORGE_PROJECT_ID }}
+          LOOPFORGE_WORKFLOW_ID: ${{ vars.LOOPFORGE_FAILURE_WORKFLOW_ID }}
+          FAILURE_TYPE: ${{ steps.meta.outputs.failure_type }}
+          REPOSITORY: ${{ github.event.workflow_run.repository.full_name }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          ENVIRONMENT: ${{ github.event.workflow_run.name == 'release' && 'production' || 'staging' }}
+        run: |
+          set -euo pipefail
+
+          : "${LOOPFORGE_API_URL:?missing LOOPFORGE_API_URL}"
+          : "${LOOPFORGE_API_TOKEN:?missing LOOPFORGE_API_TOKEN}"
+          : "${LOOPFORGE_PROJECT_ID:?missing LOOPFORGE_PROJECT_ID}"
+          : "${LOOPFORGE_WORKFLOW_ID:?missing LOOPFORGE_WORKFLOW_ID}"
+
+          if [[ "$FAILURE_TYPE" == "cd" ]]; then
+            input_json="$(jq -cn \
+              --arg failure_type "$FAILURE_TYPE" \
+              --arg repository "$REPOSITORY" \
+              --arg branch "$BRANCH" \
+              --arg commit "$COMMIT" \
+              --arg deploy_workflow "$WORKFLOW_NAME" \
+              --arg deploy_conclusion "$CONCLUSION" \
+              --arg deploy_run_id "$RUN_ID" \
+              --arg deploy_run_url "$RUN_URL" \
+              --arg environment "$ENVIRONMENT" \
+              '{failure_type:$failure_type, repository:$repository, branch:$branch,
+                commit:$commit, deploy_workflow:$deploy_workflow,
+                deploy_conclusion:$deploy_conclusion, deploy_run_id:$deploy_run_id,
+                deploy_run_url:$deploy_run_url, environment:$environment}'
+            )"
+          else
+            input_json="$(jq -cn \
+              --arg failure_type "$FAILURE_TYPE" \
+              --arg repository "$REPOSITORY" \
+              --arg workflow "$WORKFLOW_NAME" \
+              --arg branch "$BRANCH" \
+              --arg commit "$COMMIT" \
+              --arg conclusion "$CONCLUSION" \
+              --arg run_id "$RUN_ID" \
+              --arg run_url "$RUN_URL" \
+              '{failure_type:$failure_type, repository:$repository, workflow:$workflow,
+                branch:$branch, commit:$commit, conclusion:$conclusion,
+                run_id:$run_id, run_url:$run_url}'
+            )"
+          fi
+
+          payload="$(jq -cn \
+            --arg workflowId "$LOOPFORGE_WORKFLOW_ID" \
+            --arg projectId "$LOOPFORGE_PROJECT_ID" \
+            --arg input "$input_json" \
+            '{
+              workflowId: $workflowId,
+              projectId: $projectId,
+              input: $input
+            }'
+          )"
+
+          echo "$input_json" | jq .
+
+          curl --fail-with-body --silent --show-error \
+            --connect-timeout 10 \
+            --max-time 60 \
+            -X POST \
+            "${LOOPFORGE_API_URL%/}/api/runs" \
+            -H "Authorization: Bearer ${LOOPFORGE_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$payload"

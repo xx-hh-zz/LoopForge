@@ -3,9 +3,11 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 )
 
 type localSandbox struct {
@@ -27,11 +29,19 @@ func (s *localSandbox) Close(context.Context) error {
 	return nil
 }
 func (s *localSandbox) Exec(ctx context.Context, command CommandSpec, sink EventSink) (string, error) {
+	if command.NetworkIsolated {
+		return "", fmt.Errorf("%w: 网络隔离命令执行需要非特权 Docker 沙箱", errProcessNotStarted)
+	}
+	command, err := projectCommandEnvironment(ctx, command, s.environment)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
+	}
+	command = prepareNativeOpenCodeCommand(ctx, nil, s.workspace, command, s.environment)
 	cmd, err := s.command(ctx, command, controlledBaseEnvironment(os.Environ()))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", errProcessNotStarted, err)
 	}
-	return runCommand(cmd, sink)
+	return runCommand(cmd, sink, command)
 }
 
 func (s *localSandbox) command(ctx context.Context, command CommandSpec, base []string) (*exec.Cmd, error) {
@@ -49,9 +59,26 @@ func (s *localSandbox) command(ctx context.Context, command CommandSpec, base []
 	cmd := exec.CommandContext(ctx, command.Argv[0], command.Argv[1:]...)
 	cmd.Dir = workspace
 	cmd.Env = appendEnvironment(base, s.environment, command.environment)
+	if command.Provider == AgentCLIKimi {
+		_, hasKey := command.environment["AGENTFLOW_CLI_API_KEY"]
+		log.Printf("DEBUG sandbox_local.command argv=%v HOME=%s KIMI_CODE_HOME=%s hasKey=%v keyLen=%d", command.Argv, command.environment["HOME"], command.environment["KIMI_CODE_HOME"], hasKey, len(command.environment["AGENTFLOW_CLI_API_KEY"]))
+	}
 	cmd.Env = upsertEnv(cmd.Env, "PWD", workspace)
 	cmd.Env = upsertEnv(cmd.Env, "GIT_CEILING_DIRECTORIES", filepath.Dir(workspace))
 	cmd.Stdin = command.Stdin
+	if command.WorkingDir != "" {
+		cmd.Dir = command.WorkingDir
+		cmd.Env = upsertEnv(cmd.Env, "PWD", command.WorkingDir)
+	}
+	if command.OwnProcessGroup {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+	}
 	return cmd, nil
 }
 
@@ -61,6 +88,14 @@ func (s *localSandbox) command(ctx context.Context, command CommandSpec, base []
 // or modifying the operator's CLI state or the inspected repository.
 func ExecuteLocalCommand(ctx context.Context, workspace string, command CommandSpec, credentials RunCredentials, sink EventSink) (string, error) {
 	sandbox := &localSandbox{id: "control-plane", workspace: workspace}
+	command, closeGit, err := prepareRunGitBinding(ctx, sandbox, command, credentials)
+	if err != nil {
+		return "", err
+	}
+	defer closeGit()
+	if credentials.GitHTTPCredentials != nil {
+		credentials.GitHTTPHosts = runGitHosts(credentials)
+	}
 	var cleanup func()
 	if command.PrivateHome {
 		root, err := os.MkdirTemp("", "agentflow-private-home-")
@@ -84,14 +119,16 @@ func ExecuteLocalCommand(ctx context.Context, workspace string, command CommandS
 	if cleanup != nil {
 		defer cleanup()
 	}
-	bound, err := bindCommand(sandbox, workspace, command, credentials)
+	bound, err := bindCommand(ctx, sandbox, workspace, command, credentials)
 	if err != nil {
 		return "", err
 	}
-	stopSSH, err := bindCommandGitSSH(sandbox, workspace, bound, credentials)
+	stopSSH, err := bindCommandGitSSH(ctx, sandbox, workspace, &bound, credentials)
 	if err != nil {
 		return "", err
 	}
 	defer stopSSH()
-	return sandbox.Exec(ctx, bound, sink)
+	defer scrubRunGitCredentials(ctx, sandbox, workspace, bound, credentials)
+	out, err := sandbox.Exec(ctx, bound, runGitEventSink(sink, credentials))
+	return redactRunGitSecrets(out, credentials), err
 }

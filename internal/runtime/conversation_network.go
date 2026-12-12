@@ -16,6 +16,11 @@ import (
 // native workspaces to that same network and advertise its reachable IP.
 func conversationDockerAccess(ctx context.Context) (string, string, error) {
 	host := strings.TrimSpace(os.Getenv("AGENTFLOW_CONVERSATION_RELAY_HOST"))
+	if host != "" {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+	}
 	network := strings.TrimSpace(os.Getenv("AGENTFLOW_CONVERSATION_DOCKER_NETWORK"))
 	if strings.ContainsAny(host, "/\\\r\n\x00") || strings.ContainsAny(network, "\r\n\x00") {
 		return "", "", fmt.Errorf("invalid conversation network configuration")

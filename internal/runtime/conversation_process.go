@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -659,6 +660,15 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 	if err != nil {
 		return ConversationProcessResult{}, err
 	}
+	if command.Provider == AgentCLIKimi {
+		homeEnv := command.environment["HOME"]
+		checkPath := filepath.Join(homeEnv, ".kimi-code", "config.toml")
+		if info, err := os.Stat(checkPath); err == nil {
+			log.Printf("DEBUG conversation_process after bindCommand: config.toml exists at %s size=%d", checkPath, info.Size())
+		} else {
+			log.Printf("DEBUG conversation_process after bindCommand: config.toml NOT at %s error=%v", checkPath, err)
+		}
+	}
 	command = WithCommandEnvironment(command, localEnv)
 	if command.Provider == AgentCLIZCode {
 		command.Argv = conversationZCodeResumeArgv(root, nativeArgv, command.Argv)
@@ -734,6 +744,15 @@ func (p *ConversationProcessPool) start(ctx context.Context, root, workspace str
 				default:
 				}
 			})()
+		}
+		if command.Provider == AgentCLIKimi {
+			homeEnv := command.environment["HOME"]
+			checkPath := filepath.Join(homeEnv, ".kimi-code", "config.toml")
+			if info, err := os.Stat(checkPath); err == nil {
+				log.Printf("DEBUG conversation_process before Exec: config.toml exists at %s size=%d", checkPath, info.Size())
+			} else {
+				log.Printf("DEBUG conversation_process before Exec: config.toml NOT at %s error=%v", checkPath, err)
+			}
 		}
 		if sb != nil {
 			_, runErr = WithSandboxCredentials(sb, req.Command.Credentials).Exec(procCtx, command, sink)

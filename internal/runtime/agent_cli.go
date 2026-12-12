@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -456,6 +457,7 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 			argv = insertBeforeFlag(argv, "-p", "--settings", string(inline))
 		}
 	case AgentCLIKimi:
+		log.Printf("DEBUG ApplyAgentCLICredential kimi: baseURL=%q model=%q protocol=%q apiKeyConfigured=%v", baseURL, model, protocol, key != "")
 		providerType := map[string]string{AgentCLIProtocolChat: "openai", AgentCLIProtocolResponses: "openai_responses", AgentCLIProtocolMessages: "anthropic"}[protocol]
 		// Kimi resolves --model against the keys under [models]. Keep the
 		// configured key identical to the Agent's real model ID.

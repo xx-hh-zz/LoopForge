@@ -6,6 +6,7 @@ import (
 	"agentflow/internal/observability"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -159,7 +160,10 @@ func bindCommand(ctx context.Context, sandbox Sandbox, workspace string, command
 			var home AgentCLIHome
 			homeEnv := bound.environment["HOME"]
 			if command.PrivateHome {
-				home = WorkspaceAgentCLIHome(workspace, PrivateHomeName(command))
+				// Write config to the same directory the process sees as HOME.
+				// In a Docker sandbox the process HOME starts with /workspace,
+				// so map it back to the host workspace path first.
+				home = HostAgentCLIHome(privateHomeHostPath(homeEnv, workspace))
 			} else {
 				homeEnv = command.environment["HOME"]
 				if strings.TrimSpace(homeEnv) == "" {
@@ -170,6 +174,12 @@ func bindCommand(ctx context.Context, sandbox Sandbox, workspace string, command
 			argv, env, err := ApplyAgentCLICredential(command.Provider, credentials.AgentCLI[command.Provider], command.AgentCLI, home, homeEnv, bound.Argv)
 			if err != nil {
 				return CommandSpec{}, err
+			}
+			checkPath := filepath.Join(home.Path(), ".kimi-code", "config.toml")
+			if info, err := os.Stat(checkPath); err == nil {
+				log.Printf("DEBUG bindCommand after ApplyAgentCLICredential: config.toml exists at %s size=%d", checkPath, info.Size())
+			} else {
+				log.Printf("DEBUG bindCommand after ApplyAgentCLICredential: config.toml NOT at %s error=%v", checkPath, err)
 			}
 			bound.Argv = argv
 			for _, key := range agentCLIHostEnv {
@@ -271,7 +281,7 @@ func BindAgentCLICommand(sandbox Sandbox, workspace string, command CommandSpec,
 	if err != nil {
 		return nil, nil, fmt.Errorf("create private temp: %w", err)
 	}
-	argv, bound, err := ApplyAgentCLICredential(command.Provider, cred, command.AgentCLI, WorkspaceAgentCLIHome(workspace, name), homeEnv, argv)
+	argv, bound, err := ApplyAgentCLICredential(command.Provider, cred, command.AgentCLI, HostAgentCLIHome(privateHomeHostPath(homeEnv, workspace)), homeEnv, argv)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -299,6 +309,27 @@ func privateHomePaths(sandbox Sandbox, workspace string, command CommandSpec) (h
 		return host, filepath.ToSlash(filepath.Join("/workspace", ".agentflow", "private-home", name))
 	}
 	return host, host
+}
+
+// privateHomeHostPath converts a process-private HOME path back to the host
+// path where the control plane must write configuration. In a Docker sandbox
+// the process sees /workspace/... while the host sees <workspace>/..., so the
+// /workspace prefix is mapped back to the real workspace root.
+func privateHomeHostPath(homeEnv, workspace string) string {
+	homeEnv = filepath.FromSlash(strings.TrimSpace(homeEnv))
+	workspace = filepath.FromSlash(strings.TrimSpace(workspace))
+	if workspace == "" || !filepath.IsAbs(homeEnv) {
+		return homeEnv
+	}
+	prefix := string(filepath.Separator) + "workspace" + string(filepath.Separator)
+	if homeEnv == string(filepath.Separator)+"workspace" || strings.HasPrefix(homeEnv, prefix) {
+		rel := strings.TrimPrefix(homeEnv, string(filepath.Separator)+"workspace")
+		if rel == "" {
+			rel = string(filepath.Separator)
+		}
+		return filepath.Join(workspace, rel)
+	}
+	return homeEnv
 }
 
 // bindWorkspaceGitEnvironment installs the standard host-scoped helper.

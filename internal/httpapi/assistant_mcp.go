@@ -72,6 +72,9 @@ func assistantPlatformServer(server string) bool {
 }
 
 func (h *assistantHandlers) dispatchAssistantMCPCall(ctx context.Context, user domain.User, projectID string, call assistantMCPCall) (string, error) {
+	if err := h.validateScheduledAssets(ctx, projectID); err != nil {
+		return "", err
+	}
 	if h != nil && h.repo != nil {
 		if _, ok := h.lookupAssistantMCP(projectID, user.ID, call.Server); ok {
 			return h.callAssistantMCP(user, projectID, call)
@@ -93,6 +96,9 @@ func (h *assistantHandlers) dispatchAssistantMCPCall(ctx context.Context, user d
 func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user domain.User, projectID string, call assistantMCPCall) (string, error) {
 	if h == nil || h.api == nil {
 		return "", fmt.Errorf("未连接数据源")
+	}
+	if err := h.validateScheduledAssets(ctx, projectID); err != nil {
+		return "", err
 	}
 	tool := strings.TrimSpace(call.Tool)
 	if tool == "" || tool == "tools/list" {
@@ -133,7 +139,20 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 		ctx = context.Background()
 	}
 	ctx = context.WithValue(ctx, requestUserContextKey{}, domainUserToAuth(user))
+	ctx = context.WithValue(ctx, assistantEditSourceContextKey{}, domain.EvoVersionChatbot)
 	input := assistantToolInput(call)
+	if op.Name == "runs_start" && projectID != "" {
+		if body, ok := input.Body.(map[string]any); ok {
+			id, _ := body["projectId"].(string)
+			id = strings.TrimSpace(id)
+			if id != "" && id != projectID && scheduledAssetsFrom(ctx).Version.ID != "" {
+				return "", fmt.Errorf("只能在当前项目启动 LOOP")
+			}
+			if id == "" {
+				body["projectId"] = projectID
+			}
+		}
+	}
 	if op.Name == "runs_control_get" {
 		run, ok := h.repo.RunState(input.Path["id"])
 		if !ok || run.ExecutionContext.ProjectID != projectID {
@@ -167,6 +186,12 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 			input.Query = map[string]string{}
 		}
 		input.Query["projectId"] = projectID
+		switch op.Name {
+		case "skills_list", "workflows_list":
+			if _, specified := input.Query["includeShared"]; !specified {
+				input.Query["includeShared"] = "true"
+			}
+		}
 	}
 	if op.Name == "issues_list" {
 		if input.Query == nil {
@@ -178,7 +203,7 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 	}
 	if !op.ReadOnly && mode.ReviewWrites {
 		// Review the final merged payload immediately before the real handler.
-		review := reviewAssistantAction(ctx, op.Name, op.Description, map[string]any{"path": input.Path, "query": input.Query, "body": input.Body})
+		review := reviewAssistantAction(withApprovalActionSource(ctx, approvalSourceBuiltinPlatform), op.Name, op.Description, map[string]any{"path": input.Path, "query": input.Query, "body": input.Body})
 		if !review.allows() {
 			return "", assistantReviewRefusal(op.Name, review)
 		}
@@ -196,8 +221,8 @@ func (h *assistantHandlers) callAssistantPlatform(ctx context.Context, user doma
 	}
 	// Conversations legitimately belong to a project other than the current one;
 	// the handler already scopes them by owner / shared run / membership.
-	if !assistantSessionReadOperation(op.Name) {
-		if err := assistantRejectForeignProject(projectID, result.Body); err != nil {
+	if !assistantSessionReadOperation(op.Name) && !scheduledAssetRead(ctx, projectID, op.Name, input.Path["id"]) {
+		if err := assistantRejectForeignProject(projectID, result.Body, op.Name == "workflows_get"); err != nil {
 			return "", err
 		}
 	}
@@ -292,7 +317,7 @@ func assistantToolInput(call assistantMCPCall) mcpserver.ToolInput {
 	return input
 }
 
-func assistantRejectForeignProject(projectID string, body []byte) error {
+func assistantRejectForeignProject(projectID string, body []byte, allowSharedWorkflow bool) error {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" || len(body) == 0 {
 		return nil
@@ -303,6 +328,10 @@ func assistantRejectForeignProject(projectID string, body []byte) error {
 	}
 	value, ok := payload.(map[string]any)
 	if !ok {
+		return nil
+	}
+	if shared, _ := value["shared"].(bool); allowSharedWorkflow && shared {
+		// workflows_get already authorizes the current catalog definition.
 		return nil
 	}
 	if issue, ok := value["issue"].(map[string]any); ok {
@@ -414,14 +443,16 @@ func bindAssistantMCP(st *repo.Store, server domain.MCPServerDefinition, user do
 }
 
 func redactAssistantSecrets(text string, user domain.User) string {
-	secrets := []string{user.CodeBuddyAPIKey, user.CodexAPIKey, user.ClaudeCodeAPIKey, user.GitToken}
-	for _, credential := range user.AgentCLICredentials {
-		secrets = append(secrets, credential.APIKey)
-	}
-	for _, secret := range secrets {
+	claudeSecret, _ := domain.SplitClaudeCodeCredential(user.ClaudeCodeAPIKey)
+	for _, secret := range []string{user.CodeBuddyAPIKey, user.CodexAPIKey, claudeSecret, user.GitToken} {
 		secret = strings.TrimSpace(secret)
 		if secret != "" {
 			text = strings.ReplaceAll(text, secret, "[redacted]")
+		}
+	}
+	for _, credential := range runtime.AgentCLIUserCredentials(user) {
+		if key := strings.TrimSpace(credential.APIKey); key != "" {
+			text = strings.ReplaceAll(text, key, "[redacted]")
 		}
 	}
 	return gitSecretRedactions.redact(text, "[redacted]")

@@ -17,7 +17,7 @@ WORKDIR /src
 ARG LOOPFORGE_BUILD_JOBS=
 ENV LOOPFORGE_BUILD_JOBS=${LOOPFORGE_BUILD_JOBS}
 COPY go.mod go.sum ./
-ENV GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=https://mirrors.aliyun.com/goproxy/,https://goproxy.cn,https://goproxy.io,direct
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 # Ref updates must not invalidate the Go build cache.
 COPY --exclude=.git . .

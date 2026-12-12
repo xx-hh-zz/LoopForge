@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -26,6 +25,8 @@ type userWithConfig struct {
 	DeptID                       int        `gorm:"column:dept_id"`
 	DeptName                     string     `gorm:"column:dept_name"`
 	PlatformRole                 string     `gorm:"column:platform_role"`
+	DisabledAt                   *time.Time `gorm:"column:disabled_at"`
+	DisabledBy                   string     `gorm:"column:disabled_by"`
 	GitToken                     *string    `gorm:"column:git_token"`
 	GitSSHKeyConfigured          bool       `gorm:"column:git_ssh_key_configured"`
 	GitHTTPCredentialsConfigured bool       `gorm:"column:git_http_credentials_configured"`
@@ -33,6 +34,7 @@ type userWithConfig struct {
 	GongfengRefreshToken         *string    `gorm:"column:gongfeng_refresh_token"`
 	GongfengTokenExpiresAt       *time.Time `gorm:"column:gongfeng_token_expires_at"`
 	CodeBuddyAPIKey              *string    `gorm:"column:codebuddy_api_key"`
+	CodeBuddyBaseURL             *string    `gorm:"column:codebuddy_base_url"`
 	CodeBuddyInternetEnvironment string     `gorm:"column:codebuddy_internet_environment"`
 	CodeBuddyModels              *string    `gorm:"column:codebuddy_models"`
 	CodexAPIKey                  *string    `gorm:"column:codex_api_key"`
@@ -42,28 +44,27 @@ type userWithConfig struct {
 	ClaudeCodeBaseURL            *string    `gorm:"column:claude_code_base_url"`
 	ClaudeCodeModels             *string    `gorm:"column:claude_code_models"`
 	AgentCLICredentials          *string    `gorm:"column:agent_cli_credentials"`
+	AssistantDefaults            *string    `gorm:"column:assistant_defaults"`
 	Created                      *time.Time `gorm:"column:created_at"`
 	Updated                      *time.Time `gorm:"column:updated_at"`
-	KimiAPIKey *string `gorm:"column:kimi_api_key"`
-	DeepSeekAPIKey *string `gorm:"column:deepseek_api_key"`
 }
 
 const userSelectColumns = `u.id, u.staff_id, u.login_name, u.chinese_name, u.dept_id, u.dept_name,
-	COALESCE(u.platform_role, '') AS platform_role,
+	COALESCE(u.platform_role, '') AS platform_role, u.disabled_at, COALESCE(u.disabled_by, '') AS disabled_by,
 	c.git_token, EXISTS (SELECT 1 FROM user_git_ssh_keys k WHERE k.user_id = u.id) AS git_ssh_key_configured,
 	EXISTS (SELECT 1 FROM user_git_http_credentials h WHERE h.user_id = u.id) AS git_http_credentials_configured,
 	EXISTS (SELECT 1 FROM user_git_http_credentials h WHERE h.user_id = u.id AND h.host = 'github.com') AS github_credential_configured,
-	c.gongfeng_refresh_token, c.gongfeng_token_expires_at, c.codebuddy_api_key, COALESCE(c.codebuddy_internet_environment, '') AS codebuddy_internet_environment, c.codebuddy_models,
+	c.gongfeng_refresh_token, c.gongfeng_token_expires_at, c.codebuddy_api_key, c.codebuddy_base_url,
+	COALESCE(c.codebuddy_internet_environment, '') AS codebuddy_internet_environment, c.codebuddy_models,
 	c.codex_api_key, c.codex_base_url, c.codex_models, c.claude_code_api_key, c.claude_code_base_url, c.claude_code_models,
-	c.agent_cli_credentials,
-	c.kimi_api_key,
-	c.deepseek_api_key,
+	c.agent_cli_credentials, c.assistant_defaults,
 	u.created_at, u.updated_at`
 
 func (r userWithConfig) toDomain() domain.User {
 	u := domain.User{
 		ID: r.ID, StaffID: r.StaffID, LoginName: r.LoginName, ChineseName: r.ChineseName,
 		DeptID: r.DeptID, DeptName: r.DeptName, PlatformRole: r.PlatformRole,
+		DisabledAt: r.DisabledAt, DisabledBy: r.DisabledBy,
 		CodeBuddyInternetEnvironment: r.CodeBuddyInternetEnvironment,
 		CodeBuddyModels:              decodeCLIModels(r.CodeBuddyModels),
 		GitSSHKeyConfigured:          r.GitSSHKeyConfigured,
@@ -79,14 +80,11 @@ func (r userWithConfig) toDomain() domain.User {
 	if r.GongfengTokenExpiresAt != nil {
 		u.GongfengTokenExpiresAt = *r.GongfengTokenExpiresAt
 	}
-	if r.KimiAPIKey != nil {
-    	u.KimiAPIKey = *r.KimiAPIKey
-	}
-	if r.DeepSeekAPIKey != nil {
-    	u.DeepSeekAPIKey = *r.DeepSeekAPIKey
-	}
 	if r.CodeBuddyAPIKey != nil {
 		u.CodeBuddyAPIKey = *r.CodeBuddyAPIKey
+	}
+	if r.CodeBuddyBaseURL != nil {
+		u.CodeBuddyBaseURL = *r.CodeBuddyBaseURL
 	}
 	if r.CodexAPIKey != nil {
 		u.CodexAPIKey = *r.CodexAPIKey
@@ -105,6 +103,9 @@ func (r userWithConfig) toDomain() domain.User {
 	if r.AgentCLICredentials != nil {
 		_ = json.Unmarshal([]byte(*r.AgentCLICredentials), &u.AgentCLICredentials)
 	}
+	if r.AssistantDefaults != nil {
+		_ = json.Unmarshal([]byte(*r.AssistantDefaults), &u.AssistantDefaults)
+	}
 	if r.Created != nil {
 		u.CreatedAt = *r.Created
 	}
@@ -120,11 +121,7 @@ func (r userWithConfig) toDomain() domain.User {
 func (r *UsersRepo) userQuery(where string, args ...any) (domain.User, bool) {
 	var row userWithConfig
 	q := r.DB.Raw(`SELECT `+userSelectColumns+` FROM users u LEFT JOIN user_configs c ON c.user_id=u.id WHERE `+where, args...)
-	if err := q.Scan(&row).Error; err != nil {
-		log.Printf("user query failed where=%s err=%v", where, err)
-		return domain.User{}, false
-	}
-	if row.ID == 0 {
+	if err := q.Scan(&row).Error; err != nil || row.ID == 0 {
 		return domain.User{}, false
 	}
 	return row.toDomain(), true
@@ -158,87 +155,6 @@ func (r *UsersRepo) UserByLoginName(loginName string) (domain.User, bool) {
 	return r.userQuery("LOWER(u.login_name) = LOWER(?)", loginName)
 }
 
-// ErrAccountHasActiveWork means an account still owns live work that must end
-// before its history can be removed.
-var ErrAccountHasActiveWork = errors.New("账号仍有运行中的任务或正在生成的对话")
-
-// DeletePlatformAccount removes the identity, authentication material, chat
-// transcripts, and settled runs. Other user-linked records are retained. It
-// refuses to delete live work so callers can stop execution first.
-func (r *UsersRepo) DeletePlatformAccount(id int64) error {
-	if id <= 0 {
-		return errors.New("valid user id is required")
-	}
-	return r.DB.Transaction(func(tx *gorm.DB) error {
-		var user struct {
-			ID int64 `gorm:"column:id"`
-		}
-		if err := tx.Table("users").Select("id").Where("id = ?", id).Take(&user).Error; err != nil {
-			return err
-		}
-		var runs []struct {
-			ID     string `gorm:"column:id"`
-			Status string `gorm:"column:status"`
-		}
-		if err := tx.Table("runs").Select("id, status").Where("JSON_EXTRACT(execution_context, '$.responsibleUserId') = ?", id).Find(&runs).Error; err != nil {
-			return err
-		}
-		for _, run := range runs {
-			if run.Status == "running" || run.Status == "waiting" || run.Status == "queued" {
-				return fmt.Errorf("%w（%s），请先停止后再删除", ErrAccountHasActiveWork, run.ID)
-			}
-			if err := deleteRunInTransaction(tx, run.ID); err != nil {
-				return err
-			}
-		}
-		var sessions []struct {
-			ID string `gorm:"column:id"`
-		}
-		if err := tx.Table("assistant_sessions").Select("id").Where("user_id = ?", id).Find(&sessions).Error; err != nil {
-			return err
-		}
-		for _, session := range sessions {
-			var live int64
-			if err := tx.Table("assistant_generations").Where("session_id = ? AND user_id = ? AND status = ?", session.ID, id, "running").Count(&live).Error; err != nil {
-				return err
-			}
-			if live > 0 {
-				return fmt.Errorf("%w，请等待结束后再删除", ErrAccountHasActiveWork)
-			}
-			if err := tx.Table("assistant_session_reads").Where("session_id = ?", session.ID).Delete(nil).Error; err != nil {
-				return err
-			}
-			if err := tx.Table("assistant_diagnostics").Where("session_id = ? AND user_id = ?", session.ID, id).Delete(nil).Error; err != nil {
-				return err
-			}
-			if err := tx.Table("assistant_generations").Where("session_id = ? AND user_id = ?", session.ID, id).Delete(nil).Error; err != nil {
-				return err
-			}
-		}
-		if err := tx.Table("assistant_sessions").Where("user_id = ?", id).Delete(nil).Error; err != nil {
-			return err
-		}
-		// A deleted user's login and API tokens must no longer authenticate, and
-		// their personal secrets must not remain usable in the database.
-		if err := tx.Table("api_tokens").Where("user_id = ?", id).Delete(nil).Error; err != nil {
-			return err
-		}
-		if err := tx.Table("user_git_ssh_keys").Where("user_id = ?", id).Delete(nil).Error; err != nil {
-			return err
-		}
-		if err := tx.Table("user_git_http_credentials").Where("user_id = ?", id).Delete(nil).Error; err != nil {
-			return err
-		}
-		if err := tx.Table("local_accounts").Where("user_id = ?", id).Delete(nil).Error; err != nil {
-			return err
-		}
-		if err := tx.Table("user_configs").Where("user_id = ?", id).Delete(nil).Error; err != nil {
-			return err
-		}
-		return tx.Table("users").Where("id = ?", id).Delete(nil).Error
-	})
-}
-
 func (r *UsersRepo) UserByStaffID(staffID int) (domain.User, bool) {
 	return r.userQuery("u.staff_id=?", staffID)
 }
@@ -259,7 +175,6 @@ func (r *UsersRepo) PutUser(v domain.User) error {
 		if v.ID == 0 {
 			v.ID = old.ID
 		}
-		v.KimiAPIKey = old.KimiAPIKey
 		v.CreatedAt = old.CreatedAt
 		// Authentication refreshes identity fields only. Credentials are managed
 		// through UpdateUserCredentials and must survive every login refresh.
@@ -269,6 +184,7 @@ func (r *UsersRepo) PutUser(v domain.User) error {
 		v.CodexAPIKey, v.CodexBaseURL, v.CodexModels = old.CodexAPIKey, old.CodexBaseURL, old.CodexModels
 		v.ClaudeCodeAPIKey, v.ClaudeCodeBaseURL, v.ClaudeCodeModels = old.ClaudeCodeAPIKey, old.ClaudeCodeBaseURL, old.ClaudeCodeModels
 		v.CodeBuddyAPIKey = old.CodeBuddyAPIKey
+		v.CodeBuddyBaseURL = old.CodeBuddyBaseURL
 		v.CodeBuddyInternetEnvironment = old.CodeBuddyInternetEnvironment
 		v.CodeBuddyModels = old.CodeBuddyModels
 		v.AgentCLICredentials = old.AgentCLICredentials
@@ -336,9 +252,9 @@ func (r *UsersRepo) writeUser(v domain.User) (domain.User, error) {
 
 func userHasConfig(user domain.User) bool {
 	return user.GitToken != "" ||
-		user.KimiAPIKey != "" ||
 		user.GongfengRefreshToken != "" ||
 		user.CodeBuddyAPIKey != "" ||
+		user.CodeBuddyBaseURL != "" ||
 		user.CodeBuddyInternetEnvironment != "" ||
 		len(user.CodeBuddyModels) > 0 ||
 		user.CodexAPIKey != "" ||
@@ -351,22 +267,21 @@ func userHasConfig(user domain.User) bool {
 }
 
 type UserCredentialUpdate struct {
-	GitToken                     string             `json:"gitToken"`
-	GitTokenClear                bool               `json:"gitTokenClear"`
-	KimiAPIKey string `json:"kimiApiKey"`
-	KimiAPIKeyClear bool `json:"kimiApiKeyClear"`
-	CodeBuddyAPIKey              string             `json:"codeBuddyApiKey"`
-	CodeBuddyAPIKeyClear         bool               `json:"codeBuddyApiKeyClear"`
-	CodeBuddyInternetEnvironment *string            `json:"codeBuddyInternetEnvironment"`
-	CodeBuddyModels              *[]domain.CLIModel `json:"codeBuddyModels"`
-	CodexAPIKey                  string             `json:"codexApiKey"`
-	CodexAPIKeyClear             bool               `json:"codexApiKeyClear"`
-	CodexBaseURL                 *string            `json:"codexBaseUrl"`
-	CodexModels                  *[]domain.CLIModel `json:"codexModels"`
-	ClaudeCodeAPIKey             string             `json:"claudeCodeApiKey"`
-	ClaudeCodeAPIKeyClear        bool               `json:"claudeCodeApiKeyClear"`
-	ClaudeCodeBaseURL            *string            `json:"claudeCodeBaseUrl"`
-	ClaudeCodeModels             *[]domain.CLIModel `json:"claudeCodeModels"`
+	AssistantDefaults            *domain.AssistantDefaults `json:"assistantDefaults"`
+	CodeBuddyAPIKey              string                    `json:"codeBuddyApiKey"`
+	CodeBuddyAPIKeyClear         bool                      `json:"codeBuddyApiKeyClear"`
+	CodeBuddyBaseURL             *string                   `json:"codeBuddyBaseUrl"`
+	CodeBuddyInternetEnvironment *string                   `json:"codeBuddyInternetEnvironment"`
+	CodeBuddyModels              *[]domain.CLIModel        `json:"codeBuddyModels"`
+	CodexAPIKey                  string                    `json:"codexApiKey"`
+	CodexAPIKeyClear             bool                      `json:"codexApiKeyClear"`
+	CodexBaseURL                 *string                   `json:"codexBaseUrl"`
+	CodexModels                  *[]domain.CLIModel        `json:"codexModels"`
+	ClaudeCodeAPIKey             string                    `json:"claudeCodeApiKey"`
+	ClaudeCodeAPIKeyClear        bool                      `json:"claudeCodeApiKeyClear"`
+	ClaudeCodeAuthMode           string                    `json:"claudeCodeAuthMode"`
+	ClaudeCodeBaseURL            *string                   `json:"claudeCodeBaseUrl"`
+	ClaudeCodeModels             *[]domain.CLIModel        `json:"claudeCodeModels"`
 	// AgentCLICredentials updates the agent CLIs by kind; absent fields keep
 	// the stored value. CodeBuddy, Codex and Claude Code stay on their own columns.
 	AgentCLICredentials map[string]AgentCLICredentialUpdate `json:"agentCliCredentials"`
@@ -411,10 +326,18 @@ func (r *UsersRepo) updateUserCredentials(id int64, update UserCredentialUpdate)
 	if !ok {
 		return domain.User{}, errors.New("user not found")
 	}
+	previousDefaults := user.AssistantDefaults
+	if user.AssistantDefaults.Executor == "" {
+		user.AssistantDefaults.Executor = firstAssistantExecutor(user)
+	}
 	if update.CodeBuddyAPIKeyClear {
 		user.CodeBuddyAPIKey = ""
+		user.CodeBuddyBaseURL = ""
 	} else if value := strings.TrimSpace(update.CodeBuddyAPIKey); value != "" {
 		user.CodeBuddyAPIKey = value
+	}
+	if update.CodeBuddyBaseURL != nil && !update.CodeBuddyAPIKeyClear {
+		user.CodeBuddyBaseURL = strings.TrimSpace(*update.CodeBuddyBaseURL)
 	}
 	if update.CodeBuddyInternetEnvironment != nil {
 		user.CodeBuddyInternetEnvironment = strings.TrimSpace(*update.CodeBuddyInternetEnvironment)
@@ -433,13 +356,15 @@ func (r *UsersRepo) updateUserCredentials(id int64, update UserCredentialUpdate)
 	}
 	if update.ClaudeCodeAPIKeyClear {
 		user.ClaudeCodeAPIKey = ""
-	} else if value := strings.TrimSpace(update.ClaudeCodeAPIKey); value != "" {
-		user.ClaudeCodeAPIKey = value
-	}
-	if update.KimiAPIKeyClear {
-		user.KimiAPIKey = ""
-	} else if value := strings.TrimSpace(update.KimiAPIKey); value != "" {
-		user.KimiAPIKey = value
+	} else if value := strings.TrimSpace(update.ClaudeCodeAPIKey); value != "" || update.ClaudeCodeAuthMode != "" {
+		if value == "" {
+			value = user.ClaudeCodeAPIKey
+		}
+		credential, err := domain.NormalizeClaudeCodeCredential(value, update.ClaudeCodeAuthMode)
+		if err != nil {
+			return domain.User{}, err
+		}
+		user.ClaudeCodeAPIKey = credential
 	}
 	if update.CodexBaseURL != nil {
 		user.CodexBaseURL = strings.TrimSpace(*update.CodexBaseURL)
@@ -464,9 +389,28 @@ func (r *UsersRepo) updateUserCredentials(id int64, update UserCredentialUpdate)
 	if err := applyAgentCLICredentialUpdates(&user, update.AgentCLICredentials); err != nil {
 		return domain.User{}, err
 	}
+	if update.AssistantDefaults != nil {
+		if !user.HasExecutorCredential(update.AssistantDefaults.Executor) {
+			return domain.User{}, ErrAssistantDefaultExecutorUnavailable
+		}
+		user.AssistantDefaults = *update.AssistantDefaults
+	} else if !user.HasExecutorCredential(user.AssistantDefaults.Executor) {
+		user.AssistantDefaults.Executor = firstAssistantExecutor(user)
+		user.AssistantDefaults.Model = ""
+		user.AssistantDefaults.Effort = ""
+	}
 	user.UpdatedAt = time.Now().UTC()
 	if err := r.writeUserConfig(user); err != nil {
 		return domain.User{}, err
+	}
+	if user.AssistantDefaults != previousDefaults {
+		value, err := json.Marshal(user.AssistantDefaults)
+		if err != nil {
+			return domain.User{}, err
+		}
+		if err := r.DB.Model(&userConfigRow{}).Where("user_id = ?", id).Update("assistant_defaults", string(value)).Error; err != nil {
+			return domain.User{}, err
+		}
 	}
 	return user, nil
 }
@@ -494,8 +438,9 @@ func (r *UsersRepo) writeUserConfig(v domain.User) error {
 		"git_token":              nullableString(v.GitToken),
 		"gongfeng_refresh_token": nullableString(v.GongfengRefreshToken), "gongfeng_token_expires_at": timePtr(v.GongfengTokenExpiresAt),
 		"codebuddy_api_key":              nullableString(v.CodeBuddyAPIKey),
+		"codebuddy_base_url":             nullableString(v.CodeBuddyBaseURL),
 		"codebuddy_internet_environment": v.CodeBuddyInternetEnvironment,
-		"kimi_api_key": nullableString(v.KimiAPIKey),
+		"codebuddy_models":               encodeCLIModels(v.CodeBuddyModels),
 		"codex_api_key":                  nullableString(v.CodexAPIKey), "codex_base_url": nullableString(v.CodexBaseURL), "codex_models": encodeCLIModels(v.CodexModels),
 		"claude_code_api_key": nullableString(v.ClaudeCodeAPIKey), "claude_code_base_url": nullableString(v.ClaudeCodeBaseURL), "claude_code_models": encodeCLIModels(v.ClaudeCodeModels),
 		"agent_cli_credentials": encodeAgentCLICredentials(v.AgentCLICredentials),
@@ -585,7 +530,6 @@ func encodeAgentCLICredentials(creds map[string]domain.AgentCLICredential) any {
 
 const (
 	maxCLIModels        = 100
-	maxCLIModelIDLen    = 128
 	maxCLIModelNameRune = 64
 )
 
@@ -619,7 +563,7 @@ func normalizeCLIModels(models []domain.CLIModel) ([]domain.CLIModel, error) {
 	seen := map[string]bool{}
 	for _, model := range models {
 		id, name := strings.TrimSpace(model.ID), strings.TrimSpace(model.Name)
-		if err := validCLIModelID(id); err != nil {
+		if err := domain.ValidateCLIModelID(id); err != nil {
 			return nil, err
 		}
 		if seen[id] {
@@ -637,6 +581,9 @@ func normalizeCLIModels(models []domain.CLIModel) ([]domain.CLIModel, error) {
 		if name == id {
 			name = ""
 		}
+		if model.ContextWindow < 0 || model.ContextWindow > domain.MaxConfiguredContextWindow {
+			return nil, fmt.Errorf("模型 %s 的上下文大小需在 1–%d Token 之间，或留空使用默认值", id, domain.MaxConfiguredContextWindow)
+		}
 		efforts, defaultEffort, err := normalizeCLIModelEfforts(model.Efforts, model.DefaultEffort)
 		if err != nil {
 			return nil, fmt.Errorf("模型 %s：%w", id, err)
@@ -650,7 +597,7 @@ func normalizeCLIModels(models []domain.CLIModel) ([]domain.CLIModel, error) {
 			return nil, fmt.Errorf("模型 %s：%w", id, err)
 		}
 		out = append(out, domain.CLIModel{
-			ID: id, Name: name, Efforts: efforts, DefaultEffort: defaultEffort,
+			ID: id, Name: name, ContextWindow: model.ContextWindow, Efforts: efforts, DefaultEffort: defaultEffort,
 			ReasoningEfforts: reasoningEfforts, DiscoveredReasoningEfforts: discoveredEfforts,
 		})
 	}
@@ -681,21 +628,6 @@ func normalizeCLIReasoningEfforts(raw *[]string) (*[]string, error) {
 	return &levels, nil
 }
 
-func validCLIModelID(id string) error {
-	if id == "" {
-		return errors.New("模型 ID 不能为空")
-	}
-	if len(id) > maxCLIModelIDLen {
-		return fmt.Errorf("模型 ID 长度不能超过 %d 个字符", maxCLIModelIDLen)
-	}
-	for _, r := range id {
-		if r <= ' ' || r == 0x7f || r == '"' || r == '\'' || r == '`' || r == '\\' {
-			return fmt.Errorf("模型 ID %q 不能包含空格、引号、反斜杠或控制字符", id)
-		}
-	}
-	return nil
-}
-
 // normalizeCLIModelEfforts checks the effort→model ID mapping of a Cursor
 // model family: efforts are Cursor's levels and every target is a valid
 // model ID. A default outside the mapping is dropped.
@@ -710,7 +642,7 @@ func normalizeCLIModelEfforts(efforts map[string]string, defaultEffort string) (
 		if !slices.Contains(levels, effort) {
 			return nil, "", fmt.Errorf("不支持思考强度 %q", effort)
 		}
-		if err := validCLIModelID(raw); err != nil {
+		if err := domain.ValidateCLIModelID(raw); err != nil {
 			return nil, "", err
 		}
 		out[effort] = raw

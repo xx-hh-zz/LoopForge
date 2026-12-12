@@ -2,45 +2,28 @@ package httpapi
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 	"agentflow/internal/notification"
-	"agentflow/internal/runtime"
 	"context"
+	"errors"
 	"path/filepath"
-	"strings"
 )
 
 func (h *assistantHandlers) generateSOPReport(ctx context.Context, run domain.Run, model, prompt string) (domain.AINotificationContent, error) {
-	return h.generateReport(ctx, run, model, prompt, "你是整体交付报告编写者。只能根据提供的资料总结结果。仅允许调用 submit_notification_report，必须通过该工具提交报告，不能用普通文本代替。")
+	lang := locale.Language(run.ExecutionContext.Language)
+	return h.generateReport(locale.WithContext(ctx, lang), run, model, prompt, lang.Text("你是整体交付报告编写者。只能根据提供的资料总结结果。仅允许调用 submit_notification_report，必须通过该工具提交报告，不能用普通文本代替。", "You write the overall delivery report in English from the supplied facts. Submit it with submit_notification_report. Ordinary text does not count as submission."))
 }
 func (h *assistantHandlers) generateReport(ctx context.Context, run domain.Run, model, prompt, system string) (domain.AINotificationContent, error) {
 	user, ok := h.repo.User(run.ExecutionContext.ResponsibleUserID)
 	if !ok {
 		return domain.AINotificationContent{}, notification.ErrReportCredentials
 	}
-	requestedModel := strings.TrimSpace(model)
-	if requestedModel == domain.DefaultNotificationReportModel {
-		requestedModel = ""
-	}
-	var refusal string
-	user, model, refusal = h.assistantTurnUser(user, requestedModel, false)
-	if refusal != "" {
-		if strings.Contains(refusal, "模型") || strings.Contains(refusal, "未开放") {
-			return domain.AINotificationContent{}, notification.ErrReportModel
-		}
-		return domain.AINotificationContent{}, notification.ErrReportCredentials
-	}
-	engine, engineModel := assistantModelEngine(model)
-	switch engine {
-	case assistantEngineCodeBuddy:
-		if model != "" && model != assistantDefaultModel && assistantAllowedModel(model, loadAssistantModels(ctx, user.CodeBuddyInternetEnvironment)) != model {
-			return domain.AINotificationContent{}, notification.ErrReportModel
-		}
-	case runtime.AgentCLIKimi:
-		if !assistantValidEngineModel(engineModel) || strings.TrimSpace(user.AgentCLICredentials[runtime.AgentCLIKimi].APIKey) == "" {
-			return domain.AINotificationContent{}, notification.ErrReportCredentials
-		}
-	default:
+	model, err := resolveFeatureModel(user, model)
+	if errors.Is(err, errFeatureModel) {
 		return domain.AINotificationContent{}, notification.ErrReportModel
+	}
+	if err != nil {
+		return domain.AINotificationContent{}, notification.ErrReportCredentials
 	}
 
 	modelCtx, cancel := context.WithCancel(ctx)
@@ -66,14 +49,14 @@ func (h *assistantHandlers) generateReport(ctx context.Context, run domain.Run, 
 	for attempt := 0; attempt <= nativeTerminalMaxRetries; attempt++ {
 		input := prompt
 		if attempt > 0 {
-			input = "上一轮没有有效提交报告。请修正参数并调用 submit_notification_report；普通文本不会被接收。\n" + prompt
+			input = locale.FromContext(ctx).Text("上一轮没有有效提交报告。请修正参数并调用 submit_notification_report；普通文本不会被接收。\n", "The previous report was not accepted. Correct the parameters and call submit_notification_report.\n") + prompt
 		}
 		_, cliErr := generate(modelCtx, input, user)
 		if result, ok := session.takeFinal(); ok && result.Report != nil {
 			report := *result.Report
-			report.Title = redactAssistantSecrets(strings.ReplaceAll(report.Title, user.CodeBuddyAPIKey, "[redacted]"), user)
-			report.Summary = redactAssistantSecrets(strings.ReplaceAll(report.Summary, user.CodeBuddyAPIKey, "[redacted]"), user)
-			report.Body = redactAssistantSecrets(strings.ReplaceAll(report.Body, user.CodeBuddyAPIKey, "[redacted]"), user)
+			report.Title = redactAssistantSecrets(report.Title, user)
+			report.Summary = redactAssistantSecrets(report.Summary, user)
+			report.Body = redactAssistantSecrets(report.Body, user)
 			return report, nil
 		}
 		if ctx.Err() != nil {

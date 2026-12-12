@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/engine"
 	"agentflow/internal/runtime"
 
 	"github.com/gin-gonic/gin"
@@ -27,8 +28,11 @@ type executorEffortOption struct {
 
 // executorModelCatalog is the per-CLI model and effort catalog used by the
 // agent wizard. CustomModel marks CLIs that accept free-form model IDs
-// (custom base URLs); Credits is only surfaced for CodeBuddy.
+// (custom base URLs). Configured means a SOP run can use the CLI for the
+// caller; Personal means the caller saved their own key for it.
 type executorModelCatalog struct {
+	Configured  bool                   `json:"configured"`
+	Personal    bool                   `json:"personal"`
 	Source      string                 `json:"source,omitempty"`
 	Default     string                 `json:"default,omitempty"`
 	CustomModel bool                   `json:"customModel,omitempty"`
@@ -126,17 +130,16 @@ func effortOptions(levels []string) []executorEffortOption {
 	return options
 }
 
-// executorModelCatalogs returns the fixed per-CLI catalog. The CodeBuddy list
-// reuses the assistant catalog so the wizard, AI 助手 and 澄清 stay in sync.
-func executorModelCatalogs(kimiBaseURL string) map[string]executorModelCatalog {
+// executorModelCatalogs returns built-in options plus the caller's CodeBuddy
+// catalog.
+func executorModelCatalogs(kimiBaseURL string, codebuddy assistantModelCatalog) map[string]executorModelCatalog {
 	codebuddyModels := make([]executorModelInfo, 0)
-	known := assistantKnownCatalog()
-	for _, model := range selectableCodeBuddyModels(known.Models) {
+	for _, model := range selectableCodeBuddyModels(codebuddy.Models) {
 		codebuddyModels = append(codebuddyModels, executorModelInfo{ID: model.ID, Name: model.Name, Credits: model.Credits})
 	}
 	catalogs := map[string]executorModelCatalog{
 		"codebuddy": {
-			Default: known.Default,
+			Default: codebuddy.Default,
 			Models:  codebuddyModels,
 			Efforts: effortOptions(domain.ExecutorEffortLevels["codebuddy"]),
 		},
@@ -214,33 +217,44 @@ func cursorCatalogModels() []executorModelInfo {
 func (h *catalogHandlers) executorModels(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	if c.Query("builtin") == "1" {
-		c.JSON(http.StatusOK, executorModelCatalogs(""))
+		c.JSON(http.StatusOK, executorModelCatalogs("", loadAssistantModels("", "")))
 		return
 	}
 	var user domain.User
 	if current, ok := h.requestUser(c.Request, true); ok {
 		if stored, found := h.repo.User(current.ID); found {
 			user = stored
-			refreshCLIModels(c.Request.Context(), user.CodeBuddyInternetEnvironment, user.CodeBuddyAPIKey)
+			refreshOfficialCodeBuddyModels(c.Request.Context(), user)
 		}
 	}
-	kimiKey, kimiBaseURL := assistantEngineCredential(user, runtime.AgentCLIKimi)
-	catalogs := executorModelCatalogs(kimiBaseURL)
-	if antigravityUsesCustomEndpoint(user) {
-		catalog := catalogs[runtime.AgentCLIAntigravity]
-		catalog.Models = []executorModelInfo{}
-		catalogs[runtime.AgentCLIAntigravity] = catalog
+	_, kimiBaseURL := assistantEngineCredential(user, runtime.AgentCLIKimi)
+	catalogs := executorModelCatalogs(kimiBaseURL, loadAssistantModels(user.CodeBuddyInternetEnvironment, user.CodeBuddyAPIKey))
+	// A project SOP runs on the caller's project default machine, so the
+	// picker resolves credentials against the same machine.
+	// Without a default machine the run goes to the cloud pool, if any.
+	projectID := strings.TrimSpace(c.Query("projectId"))
+	hasCredential := engine.ExecutorCredentials(h.repo, user.ID, projectID)
+	if h.engine != nil {
+		hasCredential = h.engine.ExecutorCredentials(user.ID, projectID)
 	}
 	for _, engine := range append([]string{assistantEngineCodeBuddy}, assistantCLIEngines()...) {
-		models, _ := assistantDiscoveredModelsFor(c.Request.Context(), user, engine)
 		id := engine
 		if engine == assistantEngineClaude {
 			id = "claude"
 		}
+		catalog := catalogs[id]
+		key, baseURL := assistantEngineCredential(user, engine)
+		catalog.Configured = hasCredential(engine)
+		catalog.Personal = key != ""
+		catalogs[id] = catalog
+		models, _ := assistantDiscoveredModelsFor(c.Request.Context(), user, engine)
 		if len(models) == 0 {
+			if engine != assistantEngineCodeBuddy && !assistantUsesBuiltinModels(user, engine) {
+				catalog.Models = []executorModelInfo{}
+				catalogs[id] = catalog
+			}
 			continue
 		}
-		catalog := catalogs[id]
 		catalog.Source = "personal"
 		catalog.Models = make([]executorModelInfo, 0, len(models))
 		personal := cliModelsOf(models)
@@ -260,37 +274,11 @@ func (h *catalogHandlers) executorModels(c *gin.Context) {
 				ID:      model.ID,
 				Name:    name,
 				Family:  assistantModelFamily(model.ID, engine),
-				Efforts: effortOptions(assistantModelEffortsForBaseURL(modelID, personal, kimiBaseURL)),
+				Efforts: effortOptions(assistantModelEffortsForBaseURL(modelID, personal, baseURL)),
 			})
 		}
 		if len(catalog.Models) > 0 {
 			catalogs[id] = catalog
-		}
-	}
-	// The role editor must use the same database allow-list as chat when this
-	// account borrows the platform Kimi key. Keep the actual API model IDs in
-	// both the option value and label so saved roles invoke the accepted ID.
-	if strings.TrimSpace(kimiKey) == "" && h.repo != nil {
-		if shared, ok := h.repo.SharedKeyByProvider("kimi"); ok {
-			catalog := catalogs[runtime.AgentCLIKimi]
-			catalog.Source = "shared"
-			catalog.Models = make([]executorModelInfo, 0, len(shared.Models))
-			seen := make(map[string]bool, len(shared.Models))
-			for _, rawID := range shared.Models {
-				id := strings.TrimSpace(rawID)
-				if id == "" || seen[id] {
-					continue
-				}
-				seen[id] = true
-				catalog.Models = append(catalog.Models, executorModelInfo{ID: id, Name: id, Family: "kimi"})
-			}
-			if len(catalog.Models) > 0 {
-				catalog.Default = catalog.Models[0].ID
-			}
-			if strings.TrimSpace(shared.InternetEnvironment) != "" {
-				catalog.Efforts = effortOptions(nil)
-			}
-			catalogs[runtime.AgentCLIKimi] = catalog
 		}
 	}
 	c.JSON(http.StatusOK, catalogs)

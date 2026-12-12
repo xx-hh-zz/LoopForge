@@ -24,10 +24,8 @@ import (
 	"agentflow/internal/runtime"
 )
 
-// AI 对话 runs on CodeBuddy by default. A model ID prefixed with another CLI
-// ("codex:", "claude-code:" or an agent CLI kind such as "opencode:") runs the
-// turn on that CLI with the caller's own key and Base URL from 个人配置; the
-// part after the prefix is passed to the CLI as-is.
+// The assistant stores CLI-prefixed model IDs. Bare concrete IDs from older
+// CodeBuddy sessions retain the CodeBuddy interpretation.
 const (
 	assistantEngineCodeBuddy = "codebuddy"
 	assistantEngineCodex     = "codex"
@@ -36,22 +34,14 @@ const (
 
 // assistantCLIEngines are the CLIs other than CodeBuddy, in switch order.
 func assistantCLIEngines() []string {
-	// return append([]string{assistantEngineCodex, assistantEngineClaude, "kimi"}, runtime.AgentCLIKinds...)
-	engines := append([]string{assistantEngineCodex, assistantEngineClaude, "kimi"}, runtime.AgentCLIKinds...)
-	seen := make(map[string]bool, len(engines))
-	unique := engines[:0]
-	for _, engine := range engines {
-		if seen[engine] {
-			continue
-		}
-		seen[engine] = true
-		unique = append(unique, engine)
-	}
-	return unique
+	return append([]string{assistantEngineCodex, assistantEngineClaude}, runtime.AgentCLIKinds...)
 }
 
 func assistantModelEngine(id string) (engine, model string) {
 	id = strings.TrimSpace(id)
+	if rest, ok := strings.CutPrefix(id, assistantEngineCodeBuddy+":"); ok {
+		return assistantEngineCodeBuddy, strings.TrimSpace(rest)
+	}
 	for _, engine := range assistantCLIEngines() {
 		if rest, ok := strings.CutPrefix(id, engine+":"); ok {
 			return engine, strings.TrimSpace(rest)
@@ -66,7 +56,14 @@ type assistantEngineOption struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Configured bool   `json:"configured"`
+	Personal   bool   `json:"personal"`
 	Credential string `json:"credential"`
+	// Missing and installable are reported only for a cloud chat hosted by this platform.
+	ServerMissing     bool                             `json:"serverMissing,omitempty"`
+	ServerInstallable bool                             `json:"serverInstallable,omitempty"`
+	ExecutionTarget   *domain.AssistantExecutionTarget `json:"executionTarget,omitempty"`
+	ExecutionMachine  string                           `json:"executionMachine,omitempty"`
+	UnavailableReason string                           `json:"unavailableReason,omitempty"`
 }
 
 // assistantEngineCredentialField is the 个人配置 field that enables a CLI.
@@ -90,11 +87,11 @@ func assistantEngineOptions(user domain.User, sponsored bool) []assistantEngineO
 	out := make([]assistantEngineOption, 0, len(engines))
 	for _, engine := range engines {
 		key, _ := assistantEngineCredential(user, engine)
-
 		out = append(out, assistantEngineOption{
 			ID:         engine,
 			Name:       assistantEngineLabel(engine),
 			Configured: key != "" || (engine == assistantEngineCodeBuddy && sponsored),
+			Personal:   key != "",
 			Credential: assistantEngineCredentialField(engine),
 		})
 	}
@@ -109,10 +106,6 @@ func assistantEngineLabel(engine string) string {
 		return "Claude Code"
 	case assistantEngineCodeBuddy, "":
 		return "CodeBuddy"
-	case "deepseek", "dsh":
-		return "DeepSeek"
-	case "kimi":
-		return "Kimi"
 	}
 	return runtime.AgentCLILabel(engine)
 }
@@ -124,48 +117,13 @@ func assistantEngineCredential(user domain.User, engine string) (apiKey, baseURL
 	case assistantEngineClaude:
 		return strings.TrimSpace(user.ClaudeCodeAPIKey), strings.TrimSpace(user.ClaudeCodeBaseURL)
 	case assistantEngineCodeBuddy:
-		return strings.TrimSpace(user.CodeBuddyAPIKey), ""
+		return strings.TrimSpace(user.CodeBuddyAPIKey), strings.TrimSpace(user.CodeBuddyBaseURL)
 	}
 	cred := user.AgentCLICredentials[engine]
 	if runtime.IsAgentCLI(engine) && engine != runtime.AgentCLICursor {
 		baseURL = strings.TrimSpace(cred.BaseURL)
 	}
-
-	lowerEngine := strings.ToLower(engine)
-	if strings.Contains(lowerEngine, "kimi") || strings.Contains(lowerEngine, "moonshot") {
-		return strings.TrimSpace(cred.APIKey), strings.TrimSpace(cred.BaseURL)
-	}
-	if strings.Contains(lowerEngine, "deepseek") {
-		return strings.TrimSpace(cred.APIKey), strings.TrimSpace(cred.BaseURL)
-	}
-
 	return strings.TrimSpace(cred.APIKey), baseURL
-}
-
-// addSharedAgentCLIKeys makes platform keys available to chat model discovery
-// and execution. A user's personal key always takes precedence.
-func (h *assistantHandlers) addSharedAgentCLIKeys(user domain.User) domain.User {
-	if user.AgentCLICredentials == nil {
-		user.AgentCLICredentials = map[string]domain.AgentCLICredential{}
-	}
-	for provider, cli := range map[string]string{"kimi": runtime.AgentCLIKimi, "deepseek": runtime.AgentCLIDeepSeek} {
-		if key, _ := assistantEngineCredential(user, cli); key != "" {
-			continue
-		}
-		shared, ok := h.repo.SharedKeyByProvider(provider)
-		if !ok {
-			continue
-		}
-		models := make([]domain.CLIModel, 0, len(shared.Models))
-		for _, id := range shared.Models {
-			models = append(models, domain.CLIModel{ID: id, Name: id})
-		}
-		user.AgentCLICredentials[cli] = domain.AgentCLICredential{
-			APIKey: shared.APIKey, BaseURL: shared.InternetEnvironment,
-			Protocol: runtime.AgentCLIProtocolChat, Models: models,
-		}
-	}
-	return user
 }
 
 // assistantEngineProtocol is the API protocol an agent CLI speaks; "" for
@@ -201,14 +159,14 @@ func assistantEngineCustomModels(user domain.User, engine string) []domain.CLIMo
 }
 
 // assistantEngineBuiltinModels is the executor catalog for a CLI, used on the
-// official endpoint (no Base URL) or when the Base URL lists no model.
+// official endpoint or a runner using local CLI authentication.
 func assistantEngineBuiltinModels(engine string) []assistantDiscoveredModel {
 	catalogKey := engine
 	if engine == assistantEngineClaude {
 		catalogKey = "claude"
 	}
 	var out []assistantDiscoveredModel
-	for _, model := range executorModelCatalogs("")[catalogKey].Models {
+	for _, model := range executorModelCatalogs("", assistantFixedCatalog())[catalogKey].Models {
 		out = append(out, assistantDiscoveredModel{ID: model.ID, Name: model.Name})
 	}
 	return out
@@ -217,7 +175,7 @@ func assistantEngineBuiltinModels(engine string) []assistantDiscoveredModel {
 // assistantValidEngineModel guards model IDs that reach a CLI argument or a
 // TOML config override.
 func assistantValidEngineModel(model string) bool {
-	if model == "" || len(model) > 128 {
+	if model == "" || len(model) > 128 || strings.HasPrefix(model, "-") {
 		return false
 	}
 	for _, r := range model {
@@ -232,6 +190,9 @@ func assistantValidEngineModel(model string) bool {
 // own reply, "" before the first one. Role replies (SpeakerAgentID) run on
 // their own executors and do not count. A turn that failed before producing
 // anything leaves no reply, so it does not pin the CLI.
+//
+// Replies saved before model prefixes carry the CLI on the session Executor
+// (legacyExecutor) instead. An unprefixed model is not itself proof of CodeBuddy.
 func assistantConversationEngine(messages []assistantMessage, legacyExecutor ...string) string {
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
@@ -283,7 +244,9 @@ func assistantLegacyExecutor(candidates ...string) string {
 	return ""
 }
 
-// assistantEngineSwitchRefusal keeps a conversation on one CLI.
+// assistantEngineSwitchRefusal keeps a conversation on one CLI. Its native
+// session holds tool calls and reasoning that no other CLI can resume, so a
+// switch would silently drop them; a new conversation is the only way.
 func assistantEngineSwitchRefusal(locked, model string) string {
 	engine, _ := assistantModelEngine(model)
 	if locked == "" || locked == engine {
@@ -296,19 +259,51 @@ func assistantEngineMissingKey(engine string) string {
 	return fmt.Sprintf("请先在个人配置中配置 %s API Key 后再使用 %s 模型", assistantEngineLabel(engine), assistantEngineLabel(engine))
 }
 
+// addSharedAgentCLIKeys makes platform keys available to chat model discovery
+// and execution. A user's personal key always takes precedence.
+func (h *assistantHandlers) addSharedAgentCLIKeys(user domain.User) domain.User {
+	if user.AgentCLICredentials == nil {
+		user.AgentCLICredentials = map[string]domain.AgentCLICredential{}
+	}
+	for provider, cli := range map[string]string{"kimi": runtime.AgentCLIKimi, "deepseek": runtime.AgentCLIDeepSeek} {
+		if key, _ := assistantEngineCredential(user, cli); key != "" {
+			continue
+		}
+		shared, ok := h.repo.SharedKeyByProvider(provider)
+		if !ok {
+			continue
+		}
+		models := make([]domain.CLIModel, 0, len(shared.Models))
+		for _, id := range shared.Models {
+			models = append(models, domain.CLIModel{ID: id, Name: id})
+		}
+		user.AgentCLICredentials[cli] = domain.AgentCLICredential{
+			APIKey: shared.APIKey, BaseURL: shared.InternetEnvironment,
+			Protocol: runtime.AgentCLIProtocolChat, Models: models,
+		}
+	}
+	return user
+}
+
+// assistantTurnUser checks personal credentials or the chosen runner login.
 func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, runnerLogin bool) (domain.User, string, string) {
 	engine, id := assistantModelEngine(model)
-	if !runnerLogin && (engine == "kimi" || engine == runtime.AgentCLIDeepSeek) {
-		provider := engine
-		cli := engine
-		if engine == runtime.AgentCLIDeepSeek {
-			provider = "deepseek"
+	if engine != assistantEngineCodeBuddy {
+		if id == "" {
+			id = assistantDefaultModel
 		}
-		apiKey, _ := assistantEngineCredential(stored, cli)
-		if apiKey == "" {
+		if !assistantValidEngineModel(id) {
+			return stored, "", "模型 ID 无效"
+		}
+		if key, _ := assistantEngineCredential(stored, engine); !runnerLogin && key == "" {
+			provider := engine
+			cli := engine
+			if engine == runtime.AgentCLIDeepSeek {
+				provider = "deepseek"
+			}
 			shared, found := h.repo.SharedKeyByProvider(provider)
 			if !found {
-				return stored, "", assistantEngineMissingKey(cli)
+				return stored, "", assistantEngineMissingKey(engine)
 			}
 			requested := model
 			if _, value, ok := strings.Cut(model, ":"); ok {
@@ -318,43 +313,30 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 			if !selected {
 				return stored, "", fmt.Sprintf("平台共享 %s Key 未开放模型 %s", assistantEngineLabel(cli), strings.TrimPrefix(model, engine+":"))
 			}
-			// Preserve the provider-qualified ID selected by the shared-key
-			// allow-list. Custom Kimi gateways may require IDs such as
-			// kimi-k3.1-pro even though the UI displays the short alias.
-			model = engine + ":" + admitted
-			if stored.AgentCLICredentials == nil {
-				stored.AgentCLICredentials = map[string]domain.AgentCLICredential{}
-			}
+			stored.AgentCLICredentials = map[string]domain.AgentCLICredential{}
 			stored.AgentCLICredentials[cli] = domain.AgentCLICredential{
-				APIKey: shared.APIKey,
-				BaseURL: shared.InternetEnvironment,
-				Protocol: runtime.AgentCLIProtocolChat,
+				APIKey: shared.APIKey, BaseURL: shared.InternetEnvironment,
+				Protocol: runtime.AgentCLIProtocolChat, Models: shared.Models,
 			}
+			return stored, engine + ":" + admitted, nil
 		}
+		return stored, engine + ":" + id, ""
 	}
-
-	if engine != assistantEngineCodeBuddy {
-		if runnerLogin {
-			if id == "" {
-				id = "default"
-			}
-			if !assistantValidEngineModel(id) {
-				return stored, "", "模型 ID 无效"
-			}
-			model = engine + ":" + id
-		} else if key, _ := assistantEngineCredential(stored, engine); key == "" {
-			return stored, "", assistantEngineMissingKey(engine)
-		}
-		user, _, _ := h.assistantChatUser(stored)
-		return user, model, ""
-	}
-	
 	user, shared, ok := h.assistantChatUser(stored)
 	if !ok {
-		return stored, "", "[engines.go]请先在个人配置中配置自己的 CodeBuddy API Key"
+		if assistantModelUnspecified(model) {
+			return stored, "", errFeatureCredentials.Error()
+		}
+		if !assistantModelHasEnginePrefix(model) {
+			return stored, "", "请指定执行器或使用带 CLI 前缀的模型 ID，例如 codex:<model> 或 claude-code:<model>"
+		}
+		return stored, "", assistantEngineMissingKey(engine)
 	}
 	if len(shared) > 0 {
-		forced, allowed := assistantSponsoredModelFor(shared, model)
+		if codeBuddyIsDefaultModel(id) {
+			id = ""
+		}
+		forced, allowed := assistantSponsoredModelFor(shared, id)
 		if !allowed {
 			return stored, "", errAssistantSponsoredModel(shared)
 		}
@@ -363,18 +345,14 @@ func (h *assistantHandlers) assistantTurnUser(stored domain.User, model string, 
 	return user, model, ""
 }
 
+// assistantAllowedUserModel is assistantAllowedModel plus the caller's CLI
+// models. Any well-formed model ID is accepted for a configured CLI: the
+// gateway behind the Base URL decides what exists, and a discovery outage
+// must not silently move the conversation back to CodeBuddy.
 func assistantAllowedUserModel(id string, catalog assistantModelCatalog, user domain.User) string {
-	lower := strings.ToLower(id)
-	if strings.Contains(lower, "deepseek") || strings.Contains(lower, "kimi") || strings.Contains(lower, "codex") || strings.Contains(lower, "moonshot") {
-		return id
-	}
-
 	engine, model := assistantModelEngine(id)
 	if engine == assistantEngineCodeBuddy {
-		return assistantAllowedModel(id, catalog)
-	}
-	if strings.Contains(engine, "deepseek") || strings.Contains(engine, "kimi") {
-		return engine + ":" + model
+		return assistantAllowedModel(model, catalog)
 	}
 	if key, _ := assistantEngineCredential(user, engine); key == "" || !assistantValidEngineModel(model) {
 		return catalog.Default
@@ -396,16 +374,14 @@ func assistantTurnCatalogModel(requested string, catalog assistantModelCatalog, 
 	return model, nil
 }
 
-// assistantScheduledModel normalizes the model of an AI scheduled task on
-// save. The run uses the project owner's keys and CodeBuddy environment, not
-// the editor's, so a well-formed model is kept as-is; it is checked against
-// the owner's account when it runs (see scheduledRunModel).
+// assistantScheduledModel normalizes a scheduled model without replacing a
+// well-formed selection. The account bound to the task validates it at run time.
 func assistantScheduledModel(id string, catalog assistantModelCatalog) string {
 	engine, model := assistantModelEngine(id)
-	if engine != assistantEngineCodeBuddy && assistantValidEngineModel(model) {
-		return engine + ":" + model
-	}
-	if engine == assistantEngineCodeBuddy && assistantValidEngineModel(model) {
+	if assistantValidEngineModel(model) {
+		if engine != assistantEngineCodeBuddy || model == assistantDefaultModel && assistantModelHasEnginePrefix(id) {
+			return engine + ":" + model
+		}
 		return model
 	}
 	return assistantAllowedModel(id, catalog)
@@ -422,7 +398,7 @@ func assistantDiscoveredModelsFor(ctx context.Context, user domain.User, engine 
 		if assistantEngineAnthropicModels(engine, protocol) {
 			protocol = runtime.AgentCLIProtocolMessages
 		}
-		listed = cachedAssistantEngineDiscovery(ctx, protocol, key, baseURL)
+		listed = cachedAssistantEngineDiscovery(ctx, engine, protocol, key, baseURL)
 	}
 	if engine == runtime.AgentCLICursor && key != "" && !user.AgentCLICredentials[engine].ModelsCustomized {
 		fresh, pending := cachedCursorModels(key)
@@ -447,38 +423,56 @@ func assistantSavedModels(user domain.User, engine string) []assistantDiscovered
 	return listed
 }
 
-func assistantEngineModels(ctx context.Context, user domain.User, runnerLogin map[string]bool) (models []assistantModel, cursorModelsPending bool) {
-	for _, engine := range assistantCLIEngines() {
-		key, baseURL := assistantEngineCredential(user, engine)
-		listed := assistantSavedModels(user, engine)
-		if key == "" && !runnerLogin[engine] && len(listed) == 0 {
+// A custom gateway owns its model names. Its catalog may be empty even when
+// it accepts completions for a model supplied by the user.
+func assistantUsesBuiltinModels(user domain.User, engine string) bool {
+	_, baseURL := assistantEngineCredential(user, engine)
+	return baseURL == "" && !(engine == runtime.AgentCLIAntigravity && antigravityUsesCustomEndpoint(user))
+}
+
+// assistantModelsForEngine returns unprefixed IDs for the single-CLI picker.
+// The combined catalog prefixes those same IDs to identify their executor.
+func assistantModelsForEngine(ctx context.Context, user domain.User, engine string, runnerLogin bool) ([]assistantModel, bool) {
+	var listed []assistantDiscoveredModel
+	var pending bool
+	if runnerLogin {
+		listed = assistantSavedModels(user, engine)
+	} else {
+		listed, pending = assistantDiscoveredModelsFor(ctx, user, engine)
+	}
+	if len(listed) == 0 && (runnerLogin || assistantUsesBuiltinModels(user, engine)) {
+		listed = assistantEngineBuiltinModels(engine)
+	}
+	_, baseURL := assistantEngineCredential(user, engine)
+	catalog := cliModelsOf(listed)
+	models := make([]assistantModel, 0, len(listed))
+	for _, item := range listed {
+		if item.ID == assistantDefaultModel {
 			continue
 		}
-		if !runnerLogin[engine] {
-			var pending bool
-			listed, pending = assistantDiscoveredModelsFor(ctx, user, engine)
-			cursorModelsPending = cursorModelsPending || pending
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			name = item.ID
 		}
-		if len(listed) == 0 && (engine != runtime.AgentCLIAntigravity || runnerLogin[engine] || !antigravityUsesCustomEndpoint(user)) {
-			listed = assistantEngineBuiltinModels(engine)
+		models = append(models, assistantModel{
+			ID: item.ID, Name: name, Family: assistantModelFamily(item.ID, engine), Engine: engine,
+			Efforts: assistantModelEffortsForBaseURL(engine+":"+item.ID, catalog, baseURL),
+		})
+	}
+	return models, pending
+}
+
+func assistantEngineModels(ctx context.Context, user domain.User, runnerLogin map[string]bool) (models []assistantModel, cursorModelsPending bool) {
+	for _, engine := range assistantCLIEngines() {
+		key, _ := assistantEngineCredential(user, engine)
+		if key == "" && !runnerLogin[engine] && len(assistantSavedModels(user, engine)) == 0 {
+			continue
 		}
-		catalog := cliModelsOf(listed)
+		listed, pending := assistantModelsForEngine(ctx, user, engine, runnerLogin[engine])
+		cursorModelsPending = cursorModelsPending || pending
 		for _, model := range listed {
-			if model.ID == assistantDefaultModel {
-				continue
-			}
-			name := strings.TrimSpace(model.Name)
-			if name == "" {
-				name = model.ID
-			}
-			id := engine + ":" + model.ID
-			models = append(models, assistantModel{
-				ID:      id,
-				Name:    name,
-				Family:  assistantModelFamily(model.ID, engine),
-				Engine:  engine,
-				Efforts: assistantModelEffortsForBaseURL(id, catalog, baseURL),
-			})
+			model.ID = engine + ":" + model.ID
+			models = append(models, model)
 		}
 	}
 	return models, cursorModelsPending
@@ -508,17 +502,32 @@ const (
 )
 
 var (
-	assistantDiscoveryCache sync.Map
+	assistantDiscoveryCache sync.Map // sha256(engine, baseURL, key) -> assistantDiscoveryEntry
+	// assistantEngineDiscover is a variable so tests can stub the network.
 	assistantEngineDiscover = discoverAssistantEngineModels
 )
 
-func assistantDiscoveryKey(protocol, apiKey, baseURL string) string {
-	sum := sha256.Sum256([]byte(protocol + "\x00" + baseURL + "\x00" + apiKey))
+func assistantDiscoveryKey(engine, protocol, apiKey, baseURL string) string {
+	sum := sha256.Sum256([]byte(engine + "\x00" + protocol + "\x00" + baseURL + "\x00" + apiKey))
 	return hex.EncodeToString(sum[:])
 }
 
-func cachedAssistantEngineDiscovery(ctx context.Context, protocol, apiKey, baseURL string) []assistantDiscoveredModel {
-	cacheKey := assistantDiscoveryKey(protocol, apiKey, baseURL)
+func invalidateAssistantEngineDiscoveryCache(user domain.User) {
+	for _, engine := range assistantCLIEngines() {
+		key, baseURL := assistantEngineCredential(user, engine)
+		if key == "" || baseURL == "" {
+			continue
+		}
+		protocol := assistantEngineProtocol(user, engine)
+		if assistantEngineAnthropicModels(engine, protocol) {
+			protocol = runtime.AgentCLIProtocolMessages
+		}
+		assistantDiscoveryCache.Delete(assistantDiscoveryKey(engine, protocol, key, baseURL))
+	}
+}
+
+func cachedAssistantEngineDiscovery(ctx context.Context, engine, protocol, apiKey, baseURL string) []assistantDiscoveredModel {
+	cacheKey := assistantDiscoveryKey(engine, protocol, apiKey, baseURL)
 	now := time.Now()
 	if cached, ok := assistantDiscoveryCache.Load(cacheKey); ok {
 		if entry := cached.(assistantDiscoveryEntry); now.Before(entry.expires) {
@@ -532,7 +541,7 @@ func cachedAssistantEngineDiscovery(ctx context.Context, protocol, apiKey, baseU
 	if protocol == runtime.AgentCLIProtocolGemini {
 		models, err = discoverGeminiModels(ctx, apiKey, baseURL)
 	} else {
-		models, err = assistantEngineDiscover(ctx, protocol == runtime.AgentCLIProtocolMessages, apiKey, baseURL)
+		models, err = assistantEngineDiscover(ctx, engine, protocol == runtime.AgentCLIProtocolMessages, apiKey, baseURL)
 	}
 	ttl := assistantDiscoveryTTL
 	if err != nil || len(models) == 0 {
@@ -543,9 +552,10 @@ func cachedAssistantEngineDiscovery(ctx context.Context, protocol, apiKey, baseU
 }
 
 var (
-	assistantCursorModelsCache    sync.Map
+	assistantCursorModelsCache    sync.Map // sha256(key) -> assistantDiscoveryEntry
 	assistantCursorModelsInflight sync.Map
-	assistantCursorModels         = cursorAgentModels
+	// assistantCursorModels is a variable so tests can stub cursor-agent.
+	assistantCursorModels = cursorAgentModels
 )
 
 // cachedCursorModels lists the models the key's Cursor plan offers. The CLI
@@ -588,7 +598,7 @@ func cachedCursorModels(apiKey string) ([]assistantDiscoveredModel, bool) {
 
 // saveCursorCatalog keeps the user's freshly listed Cursor models, folded
 // families with their effort→ID mapping included, in their Cursor
-// credential. Effort checks and the --model of chat turns and SOP nodes
+// credential. Effort checks and the --model of chat turns and LOOP nodes
 // resolve from that saved list, so a family keeps working on every instance
 // and after a restart, and each user resolves against their own CLI's list.
 func (h *assistantHandlers) saveCursorCatalog(user domain.User) {
@@ -621,10 +631,32 @@ func cursorCatalogEqual(a, b []domain.CLIModel) bool {
 	})
 }
 
-func discoverAssistantEngineModels(ctx context.Context, anthropic bool, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+// discoverAssistantEngineModels reads the OpenAI-style model list behind a
+// Base URL: {base}/models for OpenAI-style Base URLs (which already end in
+// /v1) and {base}/v1/models for Anthropic ones. Gateways answer both with
+// {"data":[{"id":…,"display_name"|"name":…}]}.
+func discoverAssistantEngineModels(ctx context.Context, engine string, anthropic bool, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+	var authMode string
+	if engine == assistantEngineClaude {
+		apiKey, authMode = domain.SplitClaudeCodeCredential(apiKey)
+		if authMode == domain.ClaudeCodeAuthBearer && apiKey == "" {
+			return nil, domain.ErrInvalidClaudeCodeBearerCredential
+		}
+	}
+	return discoverAssistantEngineModelsWithClient(ctx, http.DefaultClient, anthropic, authMode, apiKey, baseURL)
+}
+
+func discoverAssistantEngineModelsWithClient(ctx context.Context, client *http.Client, anthropic bool, authMode, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
 	endpoint := strings.TrimRight(baseURL, "/")
 	if anthropic {
-		endpoint += "/v1/models"
+		if strings.HasSuffix(endpoint, "/v1") {
+			endpoint += "/models"
+		} else {
+			endpoint += "/v1/models"
+		}
 	} else {
 		endpoint += "/models"
 	}
@@ -632,12 +664,11 @@ func discoverAssistantEngineModels(ctx context.Context, anthropic bool, apiKey, 
 		return nil, fmt.Errorf("Base URL 必须以 http:// 或 https:// 开头")
 	}
 	schemes := []string{"bearer"}
-	if anthropic {
-		if strings.TrimRight(baseURL, "/") == assistantAnthropicAPIBase {
-			schemes = []string{"x-api-key"}
-		} else {
-			schemes = append(schemes, "x-api-key")
-		}
+	switch {
+	case authMode == domain.ClaudeCodeAuthAPIKey || authMode == "" && anthropic && strings.TrimRight(baseURL, "/") == assistantAnthropicAPIBase:
+		schemes = []string{"x-api-key"}
+	case authMode == "" && anthropic:
+		schemes = append(schemes, "x-api-key")
 	}
 	var lastErr error
 	for _, scheme := range schemes {
@@ -653,13 +684,17 @@ func discoverAssistantEngineModels(ctx context.Context, anthropic bool, apiKey, 
 		} else {
 			req.Header.Set("x-api-key", apiKey)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			var urlErr *url.Error
 			if errors.As(err, &urlErr) {
 				err = urlErr.Err
 			}
 			return nil, fmt.Errorf("无法连接 %s：%w", endpoint, err)
+		}
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			resp.Body.Close()
+			return nil, fmt.Errorf("%s 返回重定向 HTTP %d，已拒绝跟随跳转", endpoint, resp.StatusCode)
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
@@ -711,6 +746,34 @@ func discoverAssistantEngineModels(ctx context.Context, anthropic bool, apiKey, 
 	return nil, lastErr
 }
 
+func discoverApprovalReviewAPIModels(ctx context.Context, protocol, apiKey, baseURL string) ([]assistantDiscoveredModel, error) {
+	baseURL = strings.TrimSpace(baseURL)
+	client := approvalHTTPClientFactory(10 * time.Second)
+	switch protocol {
+	case runtime.AgentCLIProtocolMessages:
+		if baseURL == "" {
+			baseURL = assistantAnthropicAPIBase
+		}
+		return discoverAssistantEngineModelsWithClient(ctx, client, true, "", apiKey, baseURL)
+	case runtime.AgentCLIProtocolChat, runtime.AgentCLIProtocolResponses:
+		if baseURL == "" {
+			baseURL = "https://api.openai.com/v1"
+		}
+		return discoverAssistantEngineModelsWithClient(ctx, client, false, "", apiKey, baseURL)
+	case runtime.AgentCLIProtocolGemini:
+		if baseURL == "" {
+			baseURL = "https://generativelanguage.googleapis.com"
+		}
+		return discoverGeminiModelsWithClient(ctx, client, apiKey, baseURL)
+	default:
+		return nil, fmt.Errorf("不支持的接口协议：%s", protocol)
+	}
+}
+
+// assistantEngineState records which CLI holds a personal conversation's
+// native transcript. A turn on another CLI cannot resume it: it starts a new
+// CLI session from the full transcript, so switching back never continues a
+// transcript that misses the turns in between.
 type assistantEngineState struct {
 	// Edited history starts a new journal once; errors resume that revision.
 	HistoryRevision         int    `json:"historyRevision,omitempty"`
@@ -740,9 +803,65 @@ func writeAssistantEngineState(root string, state assistantEngineState) error {
 	return os.WriteFile(filepath.Join(root, "engine.json"), data, 0o600)
 }
 
+// assistantChatRequestModel keeps an existing conversation's model when
+// omitted, or chooses a personal CLI for a new conversation with no selection.
+func (h *assistantHandlers) assistantChatRequestModel(req assistantRequest, saved domain.AssistantSession, user domain.User) string {
+	req.Model = strings.TrimSpace(req.Model)
+	if strings.TrimSpace(req.Executor) != "" {
+		if req.Executor == assistantEngineCodeBuddy && !assistantModelHasEnginePrefix(req.Model) {
+			return assistantEngineCodeBuddy + ":" + strings.TrimSpace(req.Model)
+		}
+		return assistantRequestModel(req.Executor, req.Model)
+	}
+	if assistantModelHasEnginePrefix(req.Model) {
+		return req.Model
+	}
+	if saved.Model != "" || saved.Executor != "" {
+		if assistantModelUnspecified(req.Model) {
+			return assistantRequestModel(saved.Executor, saved.Model)
+		}
+		engine, _ := assistantModelEngine(saved.Model)
+		return assistantRequestModel(firstNonEmpty(saved.Executor, engine), req.Model)
+	}
+	if assistantModelUnspecified(req.Model) {
+		if preferred := personalDefaultModel(user); preferred != "" {
+			return preferred
+		}
+	}
+	if _, shared, available := h.assistantChatUser(user); available {
+		if len(shared) == 0 || assistantModelUnspecified(req.Model) || slices.Contains(shared, req.Model) {
+			return req.Model
+		}
+	}
+	if assistantModelUnspecified(req.Model) {
+		model, _ := resolveFeatureModel(user, "")
+		return model
+	}
+	// With no legacy CodeBuddy credential, a new chat can use a bare ID
+	// explicitly saved for one CLI. Ambiguous selections need a prefix.
+	var matched string
+	for _, engine := range assistantCLIEngines() {
+		if key, _ := assistantEngineCredential(user, engine); key == "" {
+			continue
+		}
+		for _, entry := range assistantSavedModels(user, engine) {
+			if entry.ID == req.Model {
+				if matched != "" {
+					return req.Model
+				}
+				matched = engine
+				break
+			}
+		}
+	}
+	return assistantRequestModel(matched, req.Model)
+}
+
+// assistantRequestModel maps a legacy executor field onto the model prefix
+// the conversation engines use. A model that already names its CLI is kept.
 func assistantRequestModel(executor, model string) string {
 	model = strings.TrimSpace(model)
-	if engine, _ := assistantModelEngine(model); engine != assistantEngineCodeBuddy {
+	if assistantModelHasEnginePrefix(model) {
 		return model
 	}
 	switch assistantExecutor(executor) {

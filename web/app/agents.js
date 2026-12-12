@@ -10,8 +10,11 @@ function agentDisplayName(agent){
 }
 function renderAgents(){
   const list=$('#agentList');if(!list)return;renderCatalogScopes();
-  const query=($('#agentSearch')?.value||'').trim().toLowerCase(),agents=scopedAgents().filter(a=>!query||`${a.name} ${agentDisplayName(a)} ${a.id} ${a.description} ${(a.rules||[]).join(' ')} ${(a.skills||[]).join(' ')}`.toLowerCase().includes(query));
+  const query=($('#agentSearch')?.value||'').trim().toLowerCase();
   const used=new Map();(state.data.workflows||[]).forEach(w=>(w.nodes||[]).forEach(n=>{if(n.agentId)used.set(n.agentId,(used.get(n.agentId)||0)+1)}));
+  let agents=scopedAgents();
+  if(state.agentHideUnreferenced)agents=agents.filter(a=>(used.get(a.id)||0)>0);
+  agents=agents.filter(a=>!query||`${a.name} ${agentDisplayName(a)} ${a.id} ${a.description} ${(a.rules||[]).join(' ')} ${(a.skills||[]).join(' ')}`.toLowerCase().includes(query));
   const referenced=agentReferenceWorkflows(),colliding=agentsNeedingOwnerLabel(agents);
   const usageLine=(a,uses)=>{
     const owners=referenced.get(a.id)||[];

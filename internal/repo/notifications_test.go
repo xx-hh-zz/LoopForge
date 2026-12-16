@@ -16,6 +16,11 @@ func notificationFixture(t *testing.T, s *Store, suffix string) (domain.Notifica
 	if err := s.PutProject(domain.Project{ID: bot.ProjectID, Name: "研发项目"}); err != nil {
 		t.Fatal(err)
 	}
+	// Stores opened with Open (MySQL tests) have no keyring until the
+	// process installs one; secrets are sealed, so tests install the test key.
+	if s.credentialKeyring() == nil {
+		s.SetCredentialKeyring(testCredentialKeyring)
+	}
 	if err := s.SaveNotificationBot(bot, "ciphertext-not-a-real-secret"); err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +104,45 @@ func TestNotificationOutboxAtomicAndIdempotent(t *testing.T) {
 		t.Fatal("current owner could not finish")
 	}
 }
+
+func TestApprovalReminderDeduplicatesAnOriginThatMatchesTheWorkflowBinding(t *testing.T) {
+	s, err := OpenTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	bot, run := notificationFixture(t, s, "shared-recipient")
+	run.Status = "waiting"
+	run.Nodes["agent"].Status = "waiting_approval"
+	run.Events[0].Type = "gate.waiting"
+	if err := s.RecordBotChatOrigin(domain.BotChatOrigin{ConfigID: bot.ID, ProjectID: bot.ProjectID,
+		ConversationID: "conv", ChatType: bot.Target.Type, ChatID: bot.Target.ID, SenderID: "sender", RunID: run.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	run.Events = append(run.Events, domain.RunEvent{ID: "again", NodeID: "agent", Type: "approval.waiting", Timestamp: run.Events[0].Timestamp.Add(time.Second)})
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.NotificationDeliveries(bot.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var immediate, followUp int
+	for _, item := range items {
+		if item.EventType == domain.NotificationEventWaitingReminder {
+			followUp++
+		} else if item.EventType == "waiting" {
+			immediate++
+		}
+	}
+	if immediate != 2 || followUp != 1 {
+		t.Fatalf("got %d waiting notices and %d follow-ups, want 2 and 1", immediate, followUp)
+	}
+}
+
 func TestWorkflowNotificationValidation(t *testing.T) {
 	s, err := OpenTest()
 	if err != nil {
@@ -227,5 +271,51 @@ func TestDisabledBotDoesNotPreventEditingItsWorkflow(t *testing.T) {
 	items, _ := s.NotificationDeliveries(bot.ProjectID)
 	if len(items) != 0 {
 		t.Fatal("disabled bot enqueued notification")
+	}
+}
+
+func TestRunNotificationBindings(t *testing.T) {
+	sopBindings := []domain.NotificationBinding{{BotID: "bot-sop", Events: []string{"succeeded", "failed"}, Scope: "run"}}
+	run := domain.Run{WorkflowSnapshot: domain.WorkflowDefinition{Notifications: sopBindings, Nodes: []domain.WorkflowNode{{ID: "agent", Type: "agent"}}}}
+	sopNode := domain.WorkflowNode{Type: "agent", Notifications: sopBindings}
+	nodeFailed := []domain.RunEvent{{NodeID: "agent", Type: "node.failed"}}
+
+	got := runNotificationBindings(run, domain.WorkflowNode{ID: "agent"}, "failed")
+	if len(got) != 1 || got[0].BotID != "bot-sop" || got[0].Scope != "node" || fmt.Sprint(got[0].Events) != "[waiting failed]" {
+		t.Fatalf("workflow node should use LOOP reminder bindings, got %+v", got)
+	}
+	if got := runNotificationBindings(run, sopNode, "succeeded"); fmt.Sprint(got) != fmt.Sprint(sopBindings) {
+		t.Fatalf("LOOP node on success should keep its own bindings, got %+v", got)
+	}
+	run.Events = nodeFailed
+	if got := runNotificationBindings(run, sopNode, "failed"); fmt.Sprint(got) != fmt.Sprint(sopBindings) {
+		t.Fatalf("LOOP node after a node failure should keep its own bindings, got %+v", got)
+	}
+	run.Events = nil
+	got = runNotificationBindings(run, sopNode, "failed")
+	if len(got) != 1 || got[0].BotID != "bot-sop" || got[0].Scope != "run" || fmt.Sprint(got[0].Events) != "[failed]" || got[0].WaitingPolicy != "actionable" {
+		t.Fatalf("LOOP node failing without node failure should fall back to run-scoped failed reminders, got %+v", got)
+	}
+	if fmt.Sprint(sopBindings[0].Events) != "[succeeded failed]" {
+		t.Fatalf("fallback must not mutate the workflow bindings, got %+v", sopBindings)
+	}
+}
+
+func TestRunHasNodeFailureEvent(t *testing.T) {
+	cases := []struct {
+		name   string
+		events []domain.RunEvent
+		want   bool
+	}{
+		{"empty", nil, false},
+		{"run-level failure", []domain.RunEvent{{Type: "node.failed"}}, false},
+		{"node success", []domain.RunEvent{{NodeID: "agent", Type: "node.succeeded"}}, false},
+		{"node failure", []domain.RunEvent{{NodeID: "agent", Type: "node.succeeded"}, {NodeID: "agent", Type: "node.failed"}}, true},
+		{"declined turns", []domain.RunEvent{{NodeID: "agent", Type: "agent.turns.declined"}}, true},
+	}
+	for _, tc := range cases {
+		if got := runHasNodeFailureEvent(tc.events); got != tc.want {
+			t.Errorf("%s: runHasNodeFailureEvent = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

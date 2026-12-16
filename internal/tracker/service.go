@@ -19,6 +19,7 @@ import (
 // issue trackers (Gongfeng issues + TAPD stories).
 type Service struct {
 	githubAPIBase         string // Tests inject an HTTP server; production uses api.github.com.
+	gitHostAPIBase        string // Tests inject an HTTP server for every Git HTTP credential host.
 	cfg                   *syncConfigHolder
 	gongfeng              *MCPClient
 	tapd                  *MCPClient
@@ -66,6 +67,7 @@ type IssueStoreAdapter interface {
 	Projects() []domain.Project
 	Project(id string) (domain.Project, bool)
 	PutIssue(v domain.Issue) error
+	PutIssueWithCopiedImages(v domain.Issue, previousID string) error
 	PutSyncedIssue(v domain.Issue) error
 	DeleteIssue(id string) error
 	PutSyncConfig(cfg domain.SyncConfig) error
@@ -89,8 +91,7 @@ func NewService() *Service {
 }
 
 // Configure updates the sync config and recreates MCP clients.
-// Prefer catalog HTTP MCP Headers (the same assets Agent steps use). Fall back
-// to AGENTFLOW_MCP_TOKEN, then ~/.codebuddy/mcp.json OAuth.
+// Prefer the catalog MCP headers, then the deployment's AGENTFLOW_MCP_TOKEN.
 func (s *Service) Configure(cfg domain.SyncConfig) {
 	s.ConfigureWithCatalog(cfg, nil)
 }
@@ -98,8 +99,8 @@ func (s *Service) Configure(cfg domain.SyncConfig) {
 // ConfigureWithCatalog binds Gongfeng/TAPD clients from catalog MCP assets.
 func (s *Service) ConfigureWithCatalog(cfg domain.SyncConfig, servers []domain.MCPServerDefinition) {
 	s.cfg.Set(cfg)
-	gf := bindTrackerMCP("gongfeng", cfg, servers, s.authToken, LoadAuthFromCodeBuddy("gongfeng"))
-	tapd := bindTrackerMCP("tapd", cfg, servers, s.authToken, LoadAuthFromCodeBuddy("tapd"))
+	gf := bindTrackerMCP("gongfeng", cfg, servers, s.authToken)
+	tapd := bindTrackerMCP("tapd", cfg, servers, s.authToken)
 	s.gfSource, s.tapdSource = gf.Source, tapd.Source
 	if gf.URL != "" {
 		s.gongfeng = NewMCPClient(gf.URL, gf.Headers)
@@ -477,38 +478,7 @@ func (s *Service) pullGongfengIssues(client *MCPClient, store IssueStoreAdapter,
 	count := 0
 	for _, gi := range issues {
 		existing, found := findGongfengIssue(store, repo, gi)
-		issueID := fmt.Sprintf("gf-%s-%d", repo.ID, gi.IID)
-		if found {
-			issueID = existing.ID
-		}
-		issue := domain.Issue{
-			ID:           issueID,
-			ProjectID:    repo.ProjectID,
-			RepositoryID: repo.ID,
-			Kind:         "issue",
-			Title:        gi.Title,
-			Description:  gi.Description,
-			Priority:     gongfengPriority(gi.Priority),
-			Status:       gongfengStateToStatus(gi.State),
-			CloseSource:  closeSourceForStatus(gongfengStateToStatus(gi.State)),
-			Source:       "gongfeng",
-			ExternalRef: &domain.ExternalRef{
-				Source:        "gongfeng",
-				ExternalID:    fmt.Sprintf("%d", gi.ID),
-				ExternalIID:   gi.IID,
-				ExternalURL:   strings.TrimSuffix(repo.WebURL, "/") + fmt.Sprintf("/issues/%d", gi.IID),
-				ExternalState: gi.State,
-				ExternalType:  "issue",
-				SyncedAt:      time.Now().UTC(),
-			},
-		}
-		if found {
-			applyExistingIssue(&issue, existing)
-		} else {
-			issue.Number = gi.IID
-			issue.CreatedAt = parseTime(gi.CreatedAt)
-		}
-		issue.UpdatedAt = time.Now().UTC()
+		issue := gongfengSyncedIssue(repo, gi, existing, found)
 		if err := store.PutSyncedIssue(issue); err != nil {
 			log.Printf("sync gongfeng issue %d: %v", gi.IID, err)
 			continue
@@ -524,6 +494,46 @@ func (s *Service) pullGongfengIssues(client *MCPClient, store IssueStoreAdapter,
 		StartedAt: started, FinishedAt: time.Now().UTC(),
 	})
 	return count, nil
+}
+
+// gongfengSyncedIssue maps one Gongfeng issue onto the local work item that
+// a pull stores. When the work item already exists, platform-owned fields
+// (ID, status, number, assignment, ...) are kept via applyExistingIssue.
+func gongfengSyncedIssue(repo domain.Repository, gi gongfengIssue, existing domain.Issue, found bool) domain.Issue {
+	issueID := fmt.Sprintf("gf-%s-%d", repo.ID, gi.IID)
+	if found {
+		issueID = existing.ID
+	}
+	status := gongfengStateToStatus(gi.State)
+	issue := domain.Issue{
+		ID:           issueID,
+		ProjectID:    repo.ProjectID,
+		RepositoryID: repo.ID,
+		Kind:         "issue",
+		Title:        gi.Title,
+		Description:  gi.Description,
+		Priority:     gongfengPriority(gi.Priority),
+		Status:       status,
+		CloseSource:  closeSourceForStatus(status),
+		Source:       "gongfeng",
+		ExternalRef: &domain.ExternalRef{
+			Source:        "gongfeng",
+			ExternalID:    fmt.Sprintf("%d", gi.ID),
+			ExternalIID:   gi.IID,
+			ExternalURL:   strings.TrimSuffix(repo.WebURL, "/") + fmt.Sprintf("/issues/%d", gi.IID),
+			ExternalState: gi.State,
+			ExternalType:  "issue",
+			SyncedAt:      time.Now().UTC(),
+		},
+	}
+	if found {
+		applyExistingIssue(&issue, existing)
+	} else {
+		issue.Number = gi.IID
+		issue.CreatedAt = parseTime(gi.CreatedAt)
+	}
+	issue.UpdatedAt = time.Now().UTC()
+	return issue
 }
 
 func parseGongfengIssues(raw string) ([]gongfengIssue, error) {
@@ -575,14 +585,9 @@ func (s *Service) CreateGongfengIssue(store IssueStoreAdapter, issue domain.Issu
 		return issue, err
 	}
 
-	var gi gongfengIssue
-	if err := json.Unmarshal([]byte(raw), &gi); err != nil {
-		var arr []gongfengIssue
-		if err2 := json.Unmarshal([]byte(raw), &arr); err2 == nil && len(arr) > 0 {
-			gi = arr[0]
-		} else {
-			return issue, fmt.Errorf("decode created issue: %w", err)
-		}
+	gi, err := decodeCreatedRecord[gongfengIssue](raw)
+	if err != nil {
+		return issue, fmt.Errorf("decode created issue: %w", err)
 	}
 
 	issue.Source = "gongfeng"
@@ -595,16 +600,14 @@ func (s *Service) CreateGongfengIssue(store IssueStoreAdapter, issue domain.Issu
 		ExternalType:  "issue",
 		SyncedAt:      time.Now().UTC(),
 	}
+	previousID := issue.ID
 	if gi.IID > 0 {
 		issue.Number = gi.IID
-		stableID := fmt.Sprintf("gf-%s-%d", repo.ID, gi.IID)
-		oldID := issue.ID
-		issue.ID = stableID
-		if oldID != "" && oldID != stableID && !strings.HasPrefix(oldID, "gf-") {
-			_ = store.DeleteIssue(oldID)
-		}
+		issue.ID = fmt.Sprintf("gf-%s-%d", repo.ID, gi.IID)
 	}
-	_ = store.PutIssue(issue)
+	if err := saveCreatedTrackerIssue(store, issue, previousID, "gf-"); err != nil {
+		return issue, err
+	}
 
 	s.addLog(domain.SyncLog{
 		ID: fmt.Sprintf("sync-%d", started.UnixNano()), Direction: "push", Source: "gongfeng",
@@ -614,6 +617,17 @@ func (s *Service) CreateGongfengIssue(store IssueStoreAdapter, issue domain.Issu
 		StartedAt: started, FinishedAt: time.Now().UTC(),
 	})
 	return issue, nil
+}
+
+func saveCreatedTrackerIssue(store IssueStoreAdapter, issue domain.Issue, previousID, trackerPrefix string) error {
+	if previousID == "" || previousID == issue.ID || strings.HasPrefix(previousID, trackerPrefix) {
+		return store.PutIssue(issue)
+	}
+	if err := store.PutIssueWithCopiedImages(issue, previousID); err != nil {
+		return err
+	}
+	_ = store.DeleteIssue(previousID)
+	return nil
 }
 
 // WriteBackClarification appends a clarification summary to the linked external
@@ -969,37 +983,16 @@ func (s *Service) ImportTAPDStory(store IssueStoreAdapter, projectID, rawURL str
 		s.addLog(domain.SyncLog{ID: fmt.Sprintf("sync-%d", started.UnixNano()), Direction: "pull", Source: "tapd", Action: "import_story", Status: "failed", Message: actionableAuthError("TAPD", err), ProjectID: projectID, StartedAt: started, FinishedAt: time.Now().UTC()})
 		return domain.Issue{}, err
 	}
-	toolName, fields := tapdReadTool(ref.Kind)
-	raw, err := client.CallTool("proxy_execute_tool", map[string]any{
-		"tool_name": toolName,
-		"tool_args": map[string]any{
-			"workspace_id": ref.WorkspaceID,
-			"id":           ref.StoryID,
-			"limit":        1,
-			"page":         1,
-			"fields":       fields,
-		},
-	})
+	raw, err := callTAPDRecordGet(client, ref.Kind, ref.WorkspaceID, ref.StoryID)
 	if err != nil {
 		s.addLog(domain.SyncLog{ID: fmt.Sprintf("sync-%d", started.UnixNano()), Direction: "pull", Source: "tapd", Action: "import_story", Status: "failed", Message: actionableAuthError("TAPD", err), ProjectID: projectID, StartedAt: started, FinishedAt: time.Now().UTC()})
 		return domain.Issue{}, err
 	}
-	records, err := parseTAPDRecords(raw, ref.Kind+"s")
+	st, err := pickTAPDRecord(raw, ref.Kind, ref.StoryID)
 	if err != nil {
 		return domain.Issue{}, err
 	}
-	st, ok := pickTAPDStory(records, ref.StoryID)
-	if !ok {
-		return domain.Issue{}, fmt.Errorf("未找到 TAPD %s %s", tapdRecordLabel(ref.Kind), ref.StoryID)
-	}
-	var issue domain.Issue
-	if ref.Kind == "task" {
-		issue, err = s.upsertTAPDTask(store, projectID, ref.WorkspaceID, st, fallbackUserID, true)
-	} else if ref.Kind == "bug" {
-		issue, err = s.upsertTAPDBug(store, projectID, ref.WorkspaceID, st, fallbackUserID, true)
-	} else {
-		issue, err = s.upsertTAPDStory(store, projectID, ref.WorkspaceID, st, fallbackUserID, true)
-	}
+	issue, err := s.upsertTAPDByKind(store, ref.Kind, projectID, ref.WorkspaceID, st, fallbackUserID, true)
 	if err != nil {
 		return domain.Issue{}, err
 	}
@@ -1037,43 +1030,64 @@ func (s *Service) ResyncTAPDIssue(store IssueStoreAdapter, issue domain.Issue) (
 		s.addLog(domain.SyncLog{ID: fmt.Sprintf("sync-%d", started.UnixNano()), Direction: "pull", Source: "tapd", Action: "resync", Status: "failed", Message: actionableAuthError("TAPD", err), ProjectID: issue.ProjectID, StartedAt: started, FinishedAt: time.Now().UTC()})
 		return domain.Issue{}, err
 	}
-	toolName, fields := tapdReadTool(kind)
-	raw, err := client.CallTool("proxy_execute_tool", map[string]any{
-		"tool_name": toolName,
-		"tool_args": map[string]any{
-			"workspace_id": workspaceID,
-			"id":           ref.ExternalID,
-			"limit":        1,
-			"page":         1,
-			"fields":       fields,
-		},
-	})
+	raw, err := callTAPDRecordGet(client, kind, workspaceID, ref.ExternalID)
 	if err != nil {
 		s.addLog(domain.SyncLog{ID: fmt.Sprintf("sync-%d", started.UnixNano()), Direction: "pull", Source: "tapd", Action: "resync", Status: "failed", Message: actionableAuthError("TAPD", err), ProjectID: issue.ProjectID, StartedAt: started, FinishedAt: time.Now().UTC()})
 		return domain.Issue{}, err
 	}
-	records, err := parseTAPDRecords(raw, kind+"s")
+	st, err := pickTAPDRecord(raw, kind, ref.ExternalID)
 	if err != nil {
 		return domain.Issue{}, err
 	}
-	st, ok := pickTAPDStory(records, ref.ExternalID)
-	if !ok {
-		return domain.Issue{}, fmt.Errorf("未找到 TAPD %s %s", tapdRecordLabel(kind), ref.ExternalID)
-	}
-	var updated domain.Issue
-	if kind == "task" {
-		updated, err = s.upsertTAPDTask(store, issue.ProjectID, workspaceID, st, 0, false)
-	} else if kind == "bug" {
-		updated, err = s.upsertTAPDBug(store, issue.ProjectID, workspaceID, st, 0, false)
-	} else {
-		updated, err = s.upsertTAPDStory(store, issue.ProjectID, workspaceID, st, 0, false)
-	}
+	updated, err := s.upsertTAPDByKind(store, kind, issue.ProjectID, workspaceID, st, 0, false)
 	if err != nil {
 		return domain.Issue{}, err
 	}
 	recordLabel := tapdRecordLabel(kind)
 	s.addLog(domain.SyncLog{ID: fmt.Sprintf("sync-%d", started.UnixNano()), Direction: "pull", Source: "tapd", Action: "resync", Status: "success", Count: 1, Message: fmt.Sprintf("重新同步 TAPD %s %s: %s", recordLabel, st.ID, st.Name), ProjectID: issue.ProjectID, StartedAt: started, FinishedAt: time.Now().UTC()})
 	return updated, nil
+}
+
+// callTAPDRecordGet fetches the single TAPD story/bug/task id through the
+// kind-specific *_get tool and returns the raw tool result.
+func callTAPDRecordGet(client *MCPClient, kind, workspaceID, id string) (string, error) {
+	toolName, fields := tapdReadTool(kind)
+	return client.CallTool("proxy_execute_tool", map[string]any{
+		"tool_name": toolName,
+		"tool_args": map[string]any{
+			"workspace_id": workspaceID,
+			"id":           id,
+			"limit":        1,
+			"page":         1,
+			"fields":       fields,
+		},
+	})
+}
+
+// pickTAPDRecord decodes a callTAPDRecordGet result and returns the record id.
+func pickTAPDRecord(raw, kind, id string) (tapdStory, error) {
+	records, err := parseTAPDRecords(raw, kind+"s")
+	if err != nil {
+		return tapdStory{}, err
+	}
+	st, ok := pickTAPDStory(records, id)
+	if !ok {
+		return tapdStory{}, fmt.Errorf("未找到 TAPD %s %s", tapdRecordLabel(kind), id)
+	}
+	return st, nil
+}
+
+// upsertTAPDByKind stores st with the upsert matching its TAPD record kind;
+// anything other than task or bug is treated as a story.
+func (s *Service) upsertTAPDByKind(store IssueStoreAdapter, kind, projectID, workspaceID string, st tapdStory, fallbackUserID int64, gateClarification bool) (domain.Issue, error) {
+	switch kind {
+	case "task":
+		return s.upsertTAPDTask(store, projectID, workspaceID, st, fallbackUserID, gateClarification)
+	case "bug":
+		return s.upsertTAPDBug(store, projectID, workspaceID, st, fallbackUserID, gateClarification)
+	default:
+		return s.upsertTAPDStory(store, projectID, workspaceID, st, fallbackUserID, gateClarification)
+	}
 }
 
 func tapdReadTool(kind string) (string, string) {
@@ -1182,7 +1196,7 @@ func (s *Service) upsertTAPDRecord(store IssueStoreAdapter, projectID, workspace
 		ExternalRef: &domain.ExternalRef{
 			Source:        "tapd",
 			ExternalID:    st.ID,
-			ExternalURL:   fmt.Sprintf("https://tapd.example.com/tapd_fe/%s/%s/detail/%s", workspaceID, externalType, st.ID),
+			ExternalURL:   tapdWorkItemURL(workspaceID, externalType, st.ID),
 			ExternalState: st.Status,
 			ExternalType:  externalType,
 			SyncedAt:      time.Now().UTC(),
@@ -1329,14 +1343,9 @@ func (s *Service) CreateTAPDStory(store IssueStoreAdapter, issue domain.Issue) (
 		return issue, err
 	}
 
-	var st tapdStory
-	if err := json.Unmarshal([]byte(raw), &st); err != nil {
-		var arr []tapdStory
-		if err2 := json.Unmarshal([]byte(raw), &arr); err2 == nil && len(arr) > 0 {
-			st = arr[0]
-		} else if extracted := extractTAPDStory(raw); extracted.ID != "" {
-			st = extracted
-		} else {
+	st, err := decodeCreatedRecord[tapdStory](raw)
+	if err != nil {
+		if st = extractTAPDStory(raw); st.ID == "" {
 			return issue, fmt.Errorf("decode created story: %w", err)
 		}
 	}
@@ -1348,21 +1357,19 @@ func (s *Service) CreateTAPDStory(store IssueStoreAdapter, issue domain.Issue) (
 	issue.ExternalRef = &domain.ExternalRef{
 		Source:        "tapd",
 		ExternalID:    st.ID,
-		ExternalURL:   fmt.Sprintf("https://tapd.example.com/tapd_fe/%s/story/detail/%s", workspaceID, st.ID),
+		ExternalURL:   tapdWorkItemURL(workspaceID, "story", st.ID),
 		ExternalState: st.Status,
 		ExternalType:  "story",
 		SyncedAt:      time.Now().UTC(),
 		Imported:      true,
 	}
+	previousID := issue.ID
 	if st.ID != "" {
-		stableID := fmt.Sprintf("tapd-%s", st.ID)
-		oldID := issue.ID
-		issue.ID = stableID
-		if oldID != "" && oldID != stableID && !strings.HasPrefix(oldID, "tapd-") {
-			_ = store.DeleteIssue(oldID)
-		}
+		issue.ID = fmt.Sprintf("tapd-%s", st.ID)
 	}
-	_ = store.PutIssue(issue)
+	if err := saveCreatedTrackerIssue(store, issue, previousID, "tapd-"); err != nil {
+		return issue, err
+	}
 
 	s.addLog(domain.SyncLog{
 		ID: fmt.Sprintf("sync-%d", started.UnixNano()), Direction: "push", Source: "tapd",
@@ -1540,6 +1547,24 @@ func collectTAPDStories(value any) []tapdStory {
 	}
 	walk(value)
 	return out
+}
+
+// decodeCreatedRecord decodes the payload a tracker MCP create tool returns:
+// a single object, or an array whose first element is the created record.
+// When neither shape fits it returns the zero value and the error from
+// decoding the payload as a single object.
+func decodeCreatedRecord[T any](raw string) (T, error) {
+	var record T
+	err := json.Unmarshal([]byte(raw), &record)
+	if err == nil {
+		return record, nil
+	}
+	var records []T
+	if json.Unmarshal([]byte(raw), &records) == nil && len(records) > 0 {
+		return records[0], nil
+	}
+	var zero T
+	return zero, err
 }
 
 func extractTAPDStory(raw string) tapdStory {
@@ -1870,7 +1895,7 @@ func applyExistingIssue(dst *domain.Issue, existing domain.Issue) {
 	}
 	if len(existing.RepositoryIDs) > 0 {
 		// Remote trackers are single-repository; keep the local multi-repo
-		// binding intact so scheduled SOPs keep touching every repository.
+		// binding intact so scheduled LOOPs keep touching every repository.
 		dst.RepositoryIDs = append([]string(nil), existing.RepositoryIDs...)
 		if dst.RepositoryID == "" {
 			dst.RepositoryID = existing.RepositoryIDs[0]

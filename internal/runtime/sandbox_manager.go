@@ -4,6 +4,7 @@ import (
 	"agentflow/internal/domain"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -12,8 +13,9 @@ import (
 )
 
 type Manager struct {
-	root  string
-	slots chan struct{}
+	root       string
+	slots      chan struct{}
+	imageCache dockerImageCache
 }
 
 func NewManager(root string) *Manager { return NewManagerWithLimit(root, 8) }
@@ -22,7 +24,14 @@ func NewManagerWithLimit(root string, concurrency int) *Manager {
 	if concurrency < 1 {
 		concurrency = 1
 	}
-	return &Manager{root: root, slots: make(chan struct{}, concurrency)}
+	return &Manager{root: root, slots: make(chan struct{}, concurrency), imageCache: newDockerImageCache(root, "")}
+}
+
+// ConfigureDockerImageCache sets the platform's database identity before use.
+// Installations sharing a workspace path and Docker daemon may use different
+// database catalogs, so they need independent cache tags.
+func (m *Manager) ConfigureDockerImageCache(database string) {
+	m.imageCache = newDockerImageCache(m.root, database)
 }
 
 func (m *Manager) Root() string {
@@ -46,7 +55,7 @@ func (m *Manager) Create(ctx context.Context, runID, nodeID string, profile doma
 	return m.open(ctx, id, id, profile, true, true, SandboxRequirements{}, RunCredentials{}, SandboxResources{})
 }
 
-// AcquirePersistent reuses a run/issue workspace across SOP nodes. An existing
+// AcquirePersistent reuses a run/issue workspace across LOOP nodes. An existing
 // git checkout is kept so later nodes continue the same branch.
 func (m *Manager) AcquirePersistent(ctx context.Context, persistID string, profile domain.SandboxProfile) (Sandbox, error) {
 	id := "persist-" + safeID(persistID)
@@ -61,7 +70,7 @@ func (m *Manager) AcquireRun(ctx context.Context, runID string, profile domain.S
 }
 
 // AcquireRunIn opens the sandbox of runID on the workspace of workspaceRunID.
-// A child SOP keeps its own sandbox (lock, container, environment install)
+// A child LOOP keeps its own sandbox (lock, container, environment install)
 // but works in the checkout of the run that owns the workspace.
 func (m *Manager) AcquireRunIn(ctx context.Context, runID, workspaceRunID string, profile domain.SandboxProfile, requirements SandboxRequirements, credentials RunCredentials, resources SandboxResources) (Sandbox, error) {
 	if strings.TrimSpace(workspaceRunID) == "" {
@@ -84,53 +93,40 @@ func (m *Manager) open(ctx context.Context, id, dir string, profile domain.Sandb
 	}
 	workspace := filepath.Join(m.root, dir)
 	if wipe {
-		if err := os.RemoveAll(workspace); err != nil {
+		if err := RemoveWorkspaceTree(workspace); err != nil {
 			return fail(fmt.Errorf("clean sandbox workspace: %w", err))
 		}
 	}
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		return fail(err)
 	}
-	activated, err := prepareSandboxEnvironment(workspace, profile, resources.Environment)
+	if !ephemeral && profile.DependencyCache && profile.SupportsDependencyCache() {
+		requirements.dependencyCacheRoot = m.dependencyCacheRoot(dir)
+	}
+	sandbox, err := createDriverSandbox(ctx, "sandbox", id, workspace, profile, requirements, resources.Dockerfile)
 	if err != nil {
 		return fail(err)
 	}
-	if len(activated.Overlay) > 0 {
-		path := activated.Overlay["PATH"]
-		profile.Environment = mergeEnvironmentMaps(activated.Overlay, profile.Environment)
-		if path != "" {
-			profile.Environment["PATH"] = path
-		}
+	if docker, ok := sandbox.(*dockerSandbox); ok {
+		docker.imageCache = m.imageCache
 	}
-	profile, resources.Dockerfile = isolateLocalDriver(profile, resources.Dockerfile)
-	var sandbox Sandbox
-	switch strings.TrimSpace(profile.Driver) {
-	case "", "local":
-		sandbox = &localSandbox{id: id, workspace: workspace, environment: profile.Environment}
-	case "seatbelt":
-		sandbox, err = createSeatbelt(id, workspace, profile, requirements)
-	case "bwrap":
-		sandbox, err = createBwrap(id, workspace, profile, requirements)
-	case "docker":
-		sandbox, err = createDocker(ctx, id, workspace, profile, requirements, resources.Dockerfile)
-	default:
-		err = fmt.Errorf("unsupported sandbox driver %q", profile.Driver)
-	}
-	if err != nil {
-		return fail(err)
-	}
-	managed := &managedSandbox{Sandbox: sandbox, slots: m.slots, lock: lock, ephemeral: ephemeral, workspace: workspace, credentials: credentials}
-	if err := runEnvironmentInstall(ctx, managed, activated); err != nil {
-		_ = managed.Close(ctx)
-		return nil, err
-	}
-	return managed, nil
+	return &managedSandbox{Sandbox: sandbox, slots: m.slots, lock: lock, ephemeral: ephemeral, workspace: workspace, credentials: credentials}, nil
 }
 
-// DestroyRun deletes the host workspace for a finished SOP run: the persistent
+// DestroyRun deletes the host workspace for a finished LOOP run: the persistent
 // git checkout and any per-node directories. Artifacts must already be in the
 // store before calling this.
 func (m *Manager) DestroyRun(runID string) error {
+	return m.removeRunWorkspace(runID, false)
+}
+
+// RecycleRun removes a checkpointed workspace while keeping its local
+// package downloads available for a later restore on this host.
+func (m *Manager) RecycleRun(runID string) error {
+	return m.removeRunWorkspace(runID, true)
+}
+
+func (m *Manager) removeRunWorkspace(runID string, retainDependencyCache bool) error {
 	if m == nil || strings.TrimSpace(m.root) == "" {
 		return nil
 	}
@@ -145,6 +141,13 @@ func (m *Manager) DestroyRun(runID string) error {
 	_, err := m.removeMatching(func(name string) bool {
 		return name == id || strings.HasPrefix(name, id+"-") || name == "persist-"+id || strings.HasPrefix(name, "persist-"+id+"-")
 	})
+	if err == nil {
+		if retainDependencyCache {
+			_ = touchDependencyCacheRoot(m.dependencyCacheRoot(id))
+		} else if cacheErr := m.DiscardRunDependencyCache(id); cacheErr != nil {
+			log.Printf("remove dependency cache for %s: %v", id, cacheErr)
+		}
+	}
 	return err
 }
 
@@ -158,6 +161,25 @@ func (m *Manager) DiscardRunContainer(ctx context.Context, runID string) {
 	if id := safeID(runID); id != "" {
 		removeDockerSandbox(ctx, dockerContainerName(id), tempDockerImageName(id))
 	}
+}
+
+// DiscardIdleRunContainer holds the workspace flock through Docker teardown.
+// A worker may acquire the sandbox after RunsWithIdleDockerSandbox lists it.
+func (m *Manager) DiscardIdleRunContainer(ctx context.Context, runID string) bool {
+	id := safeID(runID)
+	if strings.TrimSpace(m.Root()) == "" || id == "" || ctx.Err() != nil {
+		return false
+	}
+	// Attempt the flock once and let the next sweep retry a busy workspace.
+	lockCtx, cancel := context.WithTimeout(ctx, 0)
+	defer cancel()
+	lock, err := m.acquireLock(lockCtx, id)
+	if err != nil {
+		return false
+	}
+	defer unlockFile(lock)
+	m.DiscardRunContainer(ctx, runID)
+	return true
 }
 
 // RunsWithIdleDockerSandbox narrows runIDs to those that still have a sandbox
@@ -180,7 +202,7 @@ func (m *Manager) RunsWithIdleDockerSandbox(ctx context.Context, runIDs []string
 		if id == "" {
 			continue
 		}
-		// A child SOP's container is named after the child but binds the
+		// A child LOOP's container is named after the child but binds the
 		// workspace of the run owning the checkout; its lock is the child's.
 		if _, ok := found[dockerContainerName(id)]; ok {
 			if !m.workspaceInUse(id) {
@@ -225,11 +247,14 @@ func (m *Manager) ReclaimDockerSandboxes(ctx context.Context, liveRunIDs []strin
 	return removed, nil
 }
 
-// ReclaimCachedDockerImages drops content-hashed images that no catalog
-// Dockerfile still produces and that no container is using. Live recipes and
-// in-flight sandboxes keep their tags so the next run does not rebuild.
+// DockerImageCached reports whether the manager can start from a local tag.
+func (m *Manager) DockerImageCached(ctx context.Context, dockerfile domain.DockerfileDefinition) bool {
+	return m != nil && m.imageCache.isCached(ctx, dockerfile)
+}
+
+// ReclaimCachedDockerImages drops this manager's unused cache tags.
 func (m *Manager) ReclaimCachedDockerImages(ctx context.Context, dockerfiles []domain.DockerfileDefinition) (int, error) {
-	if m == nil || !dockerAvailable() {
+	if m == nil || m.imageCache.prefix == "" || !dockerAvailable() {
 		return 0, nil
 	}
 	keep := make(map[string]struct{}, len(dockerfiles))
@@ -237,9 +262,9 @@ func (m *Manager) ReclaimCachedDockerImages(ctx context.Context, dockerfiles []d
 		if strings.TrimSpace(dockerfile.Content) == "" {
 			continue
 		}
-		keep[cachedDockerImageName(dockerfile)] = struct{}{}
+		keep[m.imageCache.prefix+dockerImageDigest(effectiveIsolatedDockerfile(dockerfile))] = struct{}{}
 	}
-	return reclaimCachedDockerImages(ctx, keep)
+	return m.imageCache.reclaim(ctx, keep)
 }
 
 // staleSandboxContainers narrows container -> workspace pairs to those whose
@@ -318,7 +343,7 @@ func (m *Manager) removeMatching(match func(name string) bool) (int, error) {
 		if m.workspaceInUse(name) {
 			continue
 		}
-		if err := os.RemoveAll(dir); err != nil {
+		if err := RemoveWorkspaceTree(dir); err != nil {
 			if first == nil {
 				first = err
 			}
@@ -339,6 +364,15 @@ type managedSandbox struct {
 	credentials   RunCredentials
 	execMu        sync.Mutex
 	credentialsMu sync.RWMutex
+}
+
+// Unwrap returns the underlying driver sandbox so wrappers remain transparent
+// to runtime helpers such as browser provisioning and conversation CLI setup.
+func (s *managedSandbox) Unwrap() Sandbox {
+	if s == nil {
+		return nil
+	}
+	return s.Sandbox
 }
 
 func (s *managedSandbox) Driver() string {
@@ -377,7 +411,7 @@ func (s *managedSandbox) Close(ctx context.Context) error {
 	s.once.Do(func() {
 		err = s.Sandbox.Close(ctx)
 		if s.ephemeral && s.workspace != "" {
-			_ = os.RemoveAll(s.workspace)
+			_ = RemoveWorkspaceTree(s.workspace)
 		}
 		_ = unlockFile(s.lock)
 	})
@@ -415,6 +449,18 @@ func (s *managedSandbox) SetCredentials(credentials RunCredentials) {
 	s.credentials = credentials
 }
 
+// CredentialSnapshot returns the current credential snapshot. Read-only use:
+// preparation code validating a node's declared credentials up front.
+func (s *managedSandbox) CredentialSnapshot() RunCredentials {
+	s.credentialsMu.RLock()
+	defer s.credentialsMu.RUnlock()
+	return s.credentials
+}
+
+// sandboxCredentialSnapshot lets runtime preparation code read a sandbox's
+// credentials without widening the public Sandbox interface.
+type sandboxCredentialSnapshot interface{ CredentialSnapshot() RunCredentials }
+
 func (s *managedSandbox) Exec(ctx context.Context, command CommandSpec, sink EventSink) (string, error) {
 	select {
 	case s.slots <- struct{}{}:
@@ -425,18 +471,45 @@ func (s *managedSandbox) Exec(ctx context.Context, command CommandSpec, sink Eve
 	s.credentialsMu.RLock()
 	credentials := s.credentials
 	s.credentialsMu.RUnlock()
-	// Binding writes the credential helpers into the workspace; parallel
-	// branches then run their commands concurrently.
+	command, closeGit, err := prepareRunGitBinding(ctx, s.Sandbox, command, credentials)
+	if err != nil {
+		return "", err
+	}
+	defer closeGit()
+	if credentials.GitHTTPCredentials != nil {
+		credentials.GitHTTPHosts = runGitHosts(credentials)
+	}
+	// Binding refreshes workspace config and prepares Runner helpers before
+	// parallel branches execute their commands.
 	s.execMu.Lock()
-	bound, err := bindCommand(s.Sandbox, s.workspace, command, credentials)
+	bound, err := bindCommand(ctx, s.Sandbox, s.workspace, command, credentials)
 	s.execMu.Unlock()
 	if err != nil {
 		return "", err
 	}
-	cleanup, err := bindCommandGitSSH(s.Sandbox, s.workspace, bound, credentials)
+	cleanup, err := bindCommandGitSSH(ctx, s.Sandbox, s.workspace, &bound, credentials)
 	if err != nil {
 		return "", err
 	}
 	defer cleanup()
-	return s.Sandbox.Exec(ctx, bound, sink)
+	defer scrubRunGitCredentials(ctx, s.Sandbox, s.workspace, bound, credentials)
+	out, err := s.Sandbox.Exec(ctx, bound, runGitEventSink(sink, credentials))
+	return redactRunGitSecrets(out, credentials), err
+}
+
+// createDriverSandbox builds the sandbox for profile.Driver. kind only names
+// the caller in the unsupported-driver error.
+func createDriverSandbox(ctx context.Context, kind, id, workspace string, profile domain.SandboxProfile, requirements SandboxRequirements, dockerfile domain.DockerfileDefinition) (Sandbox, error) {
+	switch strings.TrimSpace(profile.Driver) {
+	case "", "local":
+		return &localSandbox{id: id, workspace: workspace, environment: profile.Environment}, nil
+	case "seatbelt":
+		return createSeatbelt(id, workspace, profile, requirements)
+	case "bwrap":
+		return createBwrap(id, workspace, profile, requirements)
+	case "docker":
+		return createDocker(ctx, id, workspace, profile, requirements, dockerfile)
+	default:
+		return nil, fmt.Errorf("unsupported %s driver %q", kind, profile.Driver)
+	}
 }

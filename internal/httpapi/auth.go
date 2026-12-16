@@ -94,6 +94,10 @@ func (h *authHandlers) authLocal(c *gin.Context) {
 		c.JSON(http.StatusNotFound, map[string]string{"error": "本地验收用户不存在"})
 		return
 	}
+	if u.Disabled() {
+		c.JSON(http.StatusForbidden, map[string]string{"error": accountDisabledMessage, "code": "account_disabled"})
+		return
+	}
 	user := &auth.User{ID: u.ID, StaffID: u.StaffID, LoginName: u.LoginName, ChineseName: u.ChineseName, DeptID: u.DeptID, DeptName: u.DeptName, AuthTime: time.Now().UTC(), AvatarURL: auth.AvatarURL(u.LoginName, 100)}
 	token, err := h.getAuthClient().SignUser(user)
 	if err != nil {
@@ -177,6 +181,38 @@ func bareHostname(hostport string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.Trim(hostport, "[]"), "."))
 }
 
+// syncAuthUserRecord reconciles an authenticated user with the users table:
+// an existing row supplies ID and non-empty profile fields (StaffID only when
+// the caller has none); a missing row is persisted and its ID read back.
+// source ("gateway" / "cookie") only labels the persist-failure log line.
+func (h *authHandlers) syncAuthUserRecord(user *auth.User, source string) {
+	if h.repo == nil {
+		return
+	}
+	if existing, ok := h.repo.UserByLoginName(user.LoginName); ok {
+		user.ID = existing.ID
+		if existing.ChineseName != "" {
+			user.ChineseName = existing.ChineseName
+		}
+		if existing.DeptName != "" {
+			user.DeptName = existing.DeptName
+		}
+		if existing.DeptID > 0 {
+			user.DeptID = existing.DeptID
+		}
+		if existing.StaffID > 0 && user.StaffID == 0 {
+			user.StaffID = existing.StaffID
+		}
+		return
+	}
+	// 数据库未查到该用户，但请求已经合法登录，执行写表补齐
+	if putErr := h.repo.PutUser(user.ToDomain()); putErr != nil {
+		log.Printf("[auth] persist %s user %s failed: %v", source, user.LoginName, putErr)
+	} else if saved, ok := h.repo.UserByLoginName(user.LoginName); ok {
+		user.ID = saved.ID
+	}
+}
+
 func (h *authHandlers) authCurrent(c *gin.Context) {
 	r := c.Request
 
@@ -187,6 +223,11 @@ func (h *authHandlers) authCurrent(c *gin.Context) {
 		if staffID == 0 {
 			staffID, _ = strconv.Atoi(strings.TrimSpace(getHeaderCaseInsensitive(r, "x-staff-id")))
 		}
+		if h.loginDisabled(staffName) {
+			h.clearAuthCookie(c.Writer, r)
+			h.disabledGuest(c)
+			return
+		}
 		user := &auth.User{
 			StaffID:     staffID,
 			LoginName:   staffName,
@@ -194,29 +235,7 @@ func (h *authHandlers) authCurrent(c *gin.Context) {
 			IsGuest:     false,
 			AuthTime:    time.Now().UTC(),
 		}
-		if h.repo != nil {
-			if existing, ok := h.repo.UserByLoginName(staffName); ok {
-				user.ID = existing.ID
-				if existing.ChineseName != "" {
-					user.ChineseName = existing.ChineseName
-				}
-				if existing.DeptName != "" {
-					user.DeptName = existing.DeptName
-				}
-				if existing.DeptID > 0 {
-					user.DeptID = existing.DeptID
-				}
-				if existing.StaffID > 0 && user.StaffID == 0 {
-					user.StaffID = existing.StaffID
-				}
-			} else {
-				if putErr := h.repo.PutUser(user.ToDomain()); putErr != nil {
-					log.Printf("[auth] persist gateway user %s failed: %v", staffName, putErr)
-				} else if saved, ok := h.repo.UserByLoginName(staffName); ok {
-					user.ID = saved.ID
-				}
-			}
-		}
+		h.syncAuthUserRecord(user, "gateway")
 		user.AvatarURL = auth.AvatarURL(user.LoginName, 100)
 		if token, signErr := h.getAuthClient().SignUser(user); signErr == nil && token != "" {
 			h.setAuthCookie(c.Writer, c.Request, token)
@@ -235,32 +254,14 @@ func (h *authHandlers) authCurrent(c *gin.Context) {
 			// 而受保护接口按同一时长判定 401，用户将永久卡在启动失败页面上。
 			if authSessionExpired(user) {
 				h.clearAuthCookie(c.Writer, r)
+			} else if h.loginDisabled(user.LoginName) {
+				// 停用 ends the session at once: drop the cookie and say why.
+				h.clearAuthCookie(c.Writer, r)
+				h.disabledGuest(c)
+				return
 			} else {
-				if h.repo != nil && user.LoginName != "" {
-					if existing, ok := h.repo.UserByLoginName(user.LoginName); ok {
-						user.ID = existing.ID
-						if existing.ChineseName != "" {
-							user.ChineseName = existing.ChineseName
-						}
-						if existing.DeptName != "" {
-							user.DeptName = existing.DeptName
-						}
-						if existing.DeptID > 0 {
-							user.DeptID = existing.DeptID
-						}
-						if existing.StaffID > 0 && user.StaffID == 0 {
-							user.StaffID = existing.StaffID
-						}
-					} else {
-						// 数据库未查到该用户，但前端 Cookie 已经合法登录，执行写表补齐
-						if putErr := h.repo.PutUser(user.ToDomain()); putErr != nil {
-							log.Printf("[auth] persist cookie user %s failed: %v", user.LoginName, putErr)
-						} else if saved, ok := h.repo.UserByLoginName(user.LoginName); ok {
-							user.ID = saved.ID
-						}
-					}
-				}
 				if user.LoginName != "" {
+					h.syncAuthUserRecord(user, "cookie")
 					user.AvatarURL = auth.AvatarURL(user.LoginName, 100)
 				}
 				if token, signErr := h.getAuthClient().SignUser(user); signErr == nil && token != "" {
@@ -294,6 +295,19 @@ func (h *authHandlers) authCurrent(c *gin.Context) {
 	})
 }
 
+// disabledGuest answers a sign-in of a 停用 account: the guest identity plus
+// the reason, so the login page can say the account is disabled.
+func (h *authHandlers) disabledGuest(c *gin.Context) {
+	c.JSON(http.StatusOK, map[string]any{
+		"user":            auth.FallbackGuestUser(),
+		"loginUrl":        h.getAuthClient().LoginURL(h.getReturnURL(c.Request)),
+		"authRequired":    authRequired(),
+		"appDomain":       h.getAuthClient().Config().AppDomain,
+		"accountDisabled": true,
+		"error":           accountDisabledMessage,
+	})
+}
+
 func (h *authHandlers) authExchange(c *gin.Context) {
 	r := c.Request
 	code := strings.TrimSpace(c.Query("code"))
@@ -320,6 +334,10 @@ func (h *authHandlers) authExchange(c *gin.Context) {
 		} else if saved, ok := h.repo.UserByLoginName(user.LoginName); ok {
 			user.ID = saved.ID
 		}
+	}
+	if user != nil && !user.IsGuest && h.loginDisabled(user.LoginName) {
+		h.disabledGuest(c)
+		return
 	}
 	if user != nil && !user.IsGuest && user.LoginName != "" {
 		user.AvatarURL = auth.AvatarURL(user.LoginName, 100)

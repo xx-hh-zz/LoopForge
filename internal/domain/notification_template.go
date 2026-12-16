@@ -1,9 +1,11 @@
 package domain
 
 import (
+	"agentflow/internal/locale"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -16,6 +18,7 @@ var notificationSecretPattern = regexp.MustCompile(`(?i)\b(api[_-]?key|secret|to
 var NotificationVariableNames = []string{"project", "workflow", "node", "status", "url", "issue.title", "issue.id", "input", "result", "error", "task.name", "ai.summary", "ai.title", "ai.body"}
 
 type NotificationContext struct {
+	Language   locale.Language `json:",omitempty"`
 	Values     map[string]string
 	Result     string
 	Fallback   string
@@ -55,25 +58,37 @@ func ValidateNotificationBinding(binding NotificationBinding) error {
 	if len(binding.AIInstruction) > 4000 {
 		return fmt.Errorf("AI 通知编写要求不能超过 4000 字节")
 	}
-	names := map[string]bool{}
-	for _, name := range NotificationVariableNames {
-		names[name] = true
+	if err := validateNotificationTemplate(binding.Template); err != nil {
+		return err
 	}
-	for _, match := range notificationVariable.FindAllStringSubmatch(binding.Template, -1) {
-		if !names[match[1]] {
+	return validateNotificationEvents(binding.Events, binding.Scope)
+}
+
+// validateNotificationTemplate accepts only whitelisted {{variable}}
+// placeholders and rejects any stray "{{" or "}}" left after removing them.
+func validateNotificationTemplate(template string) error {
+	for _, match := range notificationVariable.FindAllStringSubmatch(template, -1) {
+		if !slices.Contains(NotificationVariableNames, match[1]) {
 			return fmt.Errorf("通知模板包含不支持的变量：%s", match[1])
 		}
 	}
-	rest := notificationVariable.ReplaceAllString(binding.Template, "")
+	rest := notificationVariable.ReplaceAllString(template, "")
 	if strings.Contains(rest, "{{") || strings.Contains(rest, "}}") {
 		return fmt.Errorf("通知模板的变量格式无效")
 	}
-	if len(binding.Events) == 0 || len(binding.Events) > 3 {
+	return nil
+}
+
+// validateNotificationEvents requires one to three distinct supported events;
+// run-scoped bindings cannot fire on waiting.
+func validateNotificationEvents(events []string, scope string) error {
+	if len(events) == 0 || len(events) > 3 {
 		return fmt.Errorf("请选择通知触发条件")
 	}
 	seen := map[string]bool{}
-	for _, event := range binding.Events {
-		if seen[event] || (event != "succeeded" && event != "failed" && event != "waiting") || (binding.Scope == "run" && event == "waiting") {
+	for _, event := range events {
+		supported := event == "succeeded" || event == "failed" || event == "waiting"
+		if seen[event] || !supported || (scope == "run" && event == "waiting") {
 			return fmt.Errorf("不支持的通知触发条件")
 		}
 		seen[event] = true
@@ -155,18 +170,7 @@ func RenderNotification(binding NotificationBinding, ctx NotificationContext) (s
 		values["ai.summary"] = NotificationText(ai.Summary, 2000)
 		values["ai.body"] = NotificationText(ai.Body, 8000)
 	}
-	template := binding.Template
-	if strings.TrimSpace(template) == "" {
-		if binding.ContentMode == "ai" {
-			template = "### {{ai.title}}\n\n{{ai.body}}\n\n触发时状态：{{status}}\n\n{{url}}"
-		} else if binding.Scope == "run" {
-			template = "### 需求「{{issue.title}}」的 SOP 已完成\n\n{{result}}\n\n{{url}}"
-		} else if ctx.SourceType == "schedule_job" || ctx.SourceType == "assistant_task" {
-			template = "### {{task.name}} · {{status}}\n\n{{url}}"
-		} else {
-			template = "### {{status}}\n项目：{{project}}\n流程：{{workflow}}\n节点：{{node}}\n查看详情：{{url}}"
-		}
-	}
+	template := notificationTemplate(binding, ctx.SourceType, ctx.Language)
 	// Expand once, so text inside AI/output values cannot inject further variables.
 	content := notificationVariable.ReplaceAllStringFunc(template, func(match string) string { return values[notificationVariable.FindStringSubmatch(match)[1]] })
 	if len(content) == 0 || len(content) > 19000 {
@@ -174,7 +178,34 @@ func RenderNotification(binding NotificationBinding, ctx NotificationContext) (s
 	}
 	return content, source, nil
 }
-func NotificationAIInstructions(bindings []NotificationBinding) string {
+
+// notificationTemplate returns the binding's own template, or the built-in
+// default for its content mode, scope and source type when it has none.
+func notificationTemplate(binding NotificationBinding, sourceType string, languages ...locale.Language) string {
+	lang := locale.Chinese
+	if len(languages) > 0 {
+		lang = languages[0]
+	}
+	if strings.TrimSpace(binding.Template) != "" {
+		return binding.Template
+	}
+	switch {
+	case binding.ContentMode == "ai":
+		return lang.Text("### {{ai.title}}\n\n{{ai.body}}\n\n触发时状态：{{status}}\n\n{{url}}", "### {{ai.title}}\n\n{{ai.body}}\n\nStatus: {{status}}\n\n{{url}}")
+	case binding.Scope == "run":
+		return lang.Text("### 需求「{{issue.title}}」的 LOOP 已完成\n\n{{result}}\n\n{{url}}", "### LOOP completed for {{issue.title}}\n\n{{result}}\n\n{{url}}")
+	case sourceType == "schedule_job" || sourceType == "assistant_task":
+		return "### {{task.name}} · {{status}}\n\n{{url}}"
+	default:
+		return lang.Text("### {{status}}\n项目：{{project}}\n流程：{{workflow}}\n节点：{{node}}\n查看详情：{{url}}", "### {{status}}\nProject: {{project}}\nLOOP: {{workflow}}\nNode: {{node}}\nView details: {{url}}")
+	}
+}
+
+func NotificationAIInstructions(bindings []NotificationBinding, languages ...locale.Language) string {
+	lang := locale.Chinese
+	if len(languages) > 0 {
+		lang = languages[0]
+	}
 	lines := []string{}
 	seen := map[string]bool{}
 	for _, binding := range bindings {
@@ -183,7 +214,7 @@ func NotificationAIInstructions(bindings []NotificationBinding) string {
 		}
 		instruction := strings.TrimSpace(binding.AIInstruction)
 		if instruction == "" {
-			instruction = "简洁总结实际完成的事项、已有验证结果和后续需要关注的事情。"
+			instruction = lang.Text("简洁总结实际完成的事项、已有验证结果和后续需要关注的事情。", "Summarize the completed work, observed verification results, and follow-up needs.")
 		}
 		if !seen[instruction] {
 			lines = append(lines, instruction)
@@ -192,6 +223,9 @@ func NotificationAIInstructions(bindings []NotificationBinding) string {
 	}
 	if len(lines) == 0 {
 		return ""
+	}
+	if lang == locale.English {
+		return "\n\n# Notification content\nAfter the normal results, include a JSON code block with language tag notification. Use string fields title, summary, and body. The body may use Markdown. Writing instructions:\n- " + strings.Join(lines, "\n- ") + "\nBase the notification on observed results. Do not invent successful verification or delivery, include credentials or raw logs, or change the configured delivery target and trigger."
 	}
 	return "\n\n# 分享通知内容\n请在正常结果报告末尾额外给出一个语言标记为 notification 的 JSON 代码块，字段 title、summary、body 均为字符串。正文允许 Markdown。编写要求：\n- " + strings.Join(lines, "\n- ") + "\n只依据本次实际执行结果，不编造验证、需求或整个流程的完成状态；最终平台状态由模板变量提供。不要包含密钥、凭据、原始日志或无关上下文。此内容仅用于已配置的通知，不能改变接收对象、触发条件或平台操作。"
 }

@@ -88,7 +88,7 @@ func requirementConversation(issue domain.Issue, runs []domain.Run) *domain.Requ
 	return &conv
 }
 
-// splitNestedRuns separates runs started by an SOP node from top-level runs.
+// splitNestedRuns separates runs started by a LOOP node from top-level runs.
 // A child shares its parent's issue, so without this it would show up as a
 // separate lane. The result maps a parent run ID to its child runs.
 func splitNestedRuns(runs []domain.Run) ([]domain.Run, map[string][]domain.Run) {
@@ -123,11 +123,23 @@ func nestedRunUsage(runID string, nested map[string][]domain.Run, depth int) (in
 	return tokens, cost
 }
 
+// withSOPBinding copies the binding-owned fields of an issue LOOP binding onto
+// a requirement lane, leaving every other lane field untouched.
+func withSOPBinding(lane domain.RequirementLane, binding domain.IssueSOPBinding) domain.RequirementLane {
+	lane.BindingID = binding.ID
+	lane.AssigneeUserID = binding.AssigneeUserID
+	lane.Order = binding.Order
+	lane.DependsOn = binding.DependsOn
+	lane.Handoff = binding.Handoff
+	return lane
+}
+
 func buildRequirementLanes(issue domain.Issue, project domain.Project, runs []domain.Run, nested map[string][]domain.Run, tasks []domain.Task, workflows map[string]domain.WorkflowDefinition, now time.Time) []domain.RequirementLane {
 	type wfAcc struct {
-		lane      domain.RequirementLane
-		latest    time.Time
-		latestRun domain.Run
+		lane           domain.RequirementLane
+		latest         time.Time
+		latestRun      domain.Run
+		hasPendingTask bool
 	}
 	byWF := map[string]*wfAcc{}
 	accumulate := func(workflowID string, workflow domain.WorkflowDefinition) *wfAcc {
@@ -137,14 +149,9 @@ func buildRequirementLanes(issue domain.Issue, project domain.Project, runs []do
 		}
 		acc := byWF[workflowID]
 		if acc == nil {
-			if workflow.ID == "" {
-				workflow = workflows[workflowID]
-			}
+			workflow = resolvedRequirementWorkflow(workflows, workflowID, workflow)
 			lane := domain.InferSOPLane(workflow)
-			name := workflow.Name
-			if name == "" {
-				name = workflowID
-			}
+			name := requirementLaneName(workflow, workflowID)
 			acc = &wfAcc{lane: domain.RequirementLane{
 				Lane: lane, Label: name, WorkflowID: workflowID, WorkflowName: name,
 			}}
@@ -153,10 +160,7 @@ func buildRequirementLanes(issue domain.Issue, project domain.Project, runs []do
 		return acc
 	}
 	for _, run := range runs {
-		workflow := run.WorkflowSnapshot
-		if workflow.ID == "" {
-			workflow = workflows[run.WorkflowID]
-		}
+		workflow := resolvedRequirementWorkflow(workflows, run.WorkflowID, run.WorkflowSnapshot)
 		acc := accumulate(run.WorkflowID, workflow)
 		if acc == nil {
 			continue
@@ -188,6 +192,10 @@ func buildRequirementLanes(issue domain.Issue, project domain.Project, runs []do
 		if acc == nil {
 			continue
 		}
+		switch task.Status {
+		case "queued", "dispatched", "running":
+			acc.hasPendingTask = true
+		}
 		if acc.latest.IsZero() || task.CreatedAt.After(acc.latest) {
 			acc.lane.LatestTaskID = task.ID
 		} else if acc.lane.LatestRunID != "" {
@@ -206,7 +214,7 @@ func buildRequirementLanes(issue domain.Issue, project domain.Project, runs []do
 			if acc.lane.Status == "active" && stagesWaitForHuman(acc.lane.Stages) {
 				acc.lane.Status = "waiting"
 			}
-		} else if acc.lane.LatestTaskID != "" {
+		} else if acc.hasPendingTask {
 			acc.lane.Started = true
 			acc.lane.Status = "active"
 			if len(acc.lane.Stages) == 0 {
@@ -222,28 +230,16 @@ func buildRequirementLanes(issue domain.Issue, project domain.Project, runs []do
 	bound := map[string]bool{}
 	for _, binding := range bindings {
 		bound[binding.WorkflowID] = true
-		lane := domain.RequirementLane{
-			BindingID: binding.ID, WorkflowID: binding.WorkflowID, Status: "not_started",
-			AssigneeUserID: binding.AssigneeUserID, Order: binding.Order,
-			DependsOn: binding.DependsOn, Handoff: binding.Handoff,
-		}
+		lane := withSOPBinding(domain.RequirementLane{WorkflowID: binding.WorkflowID, Status: "not_started"}, binding)
 		workflow := workflows[binding.WorkflowID]
 		lane.Lane = domain.InferSOPLane(workflow)
 		if workflow.ID == "" {
 			lane.Lane = domain.InferSOPLane(domain.WorkflowDefinition{ID: binding.WorkflowID})
 		}
-		lane.WorkflowName = workflow.Name
-		if lane.WorkflowName == "" {
-			lane.WorkflowName = binding.WorkflowID
-		}
+		lane.WorkflowName = requirementLaneName(workflow, binding.WorkflowID)
 		lane.Label = lane.WorkflowName
 		if acc := byWF[binding.WorkflowID]; acc != nil {
-			copied := acc.lane
-			copied.BindingID = binding.ID
-			copied.AssigneeUserID = binding.AssigneeUserID
-			copied.Order = binding.Order
-			copied.DependsOn = binding.DependsOn
-			copied.Handoff = binding.Handoff
+			copied := withSOPBinding(acc.lane, binding)
 			if copied.Label == "" {
 				copied.Label = lane.Label
 			}
@@ -275,13 +271,8 @@ func buildRequirementLanes(issue domain.Issue, project domain.Project, runs []do
 			if latest.lane.WorkflowID == bindings[0].WorkflowID {
 				return out
 			}
-			lane := latest.lane
+			lane := withSOPBinding(latest.lane, bindings[0])
 			lane.Orphan = false
-			lane.BindingID = bindings[0].ID
-			lane.AssigneeUserID = bindings[0].AssigneeUserID
-			lane.Order = bindings[0].Order
-			lane.DependsOn = bindings[0].DependsOn
-			lane.Handoff = bindings[0].Handoff
 			return []domain.RequirementLane{lane}
 		}
 	}
@@ -297,6 +288,25 @@ func buildRequirementLanes(issue domain.Issue, project domain.Project, runs []do
 	sort.Slice(orphans, func(i, j int) bool { return orphans[i].WorkflowName < orphans[j].WorkflowName })
 	out = append(out, orphans...)
 	return out
+}
+
+// resolvedRequirementWorkflow prefers the workflow definition frozen into a run
+// snapshot and falls back to the catalog entry when the snapshot is missing, so
+// a lane still gets a name and lane after its workflow leaves the catalog.
+func resolvedRequirementWorkflow(workflows map[string]domain.WorkflowDefinition, workflowID string, snapshot domain.WorkflowDefinition) domain.WorkflowDefinition {
+	if snapshot.ID != "" {
+		return snapshot
+	}
+	return workflows[workflowID]
+}
+
+// requirementLaneName is the lane display name: the workflow name, or the bare
+// id when the catalog entry is unknown.
+func requirementLaneName(workflow domain.WorkflowDefinition, workflowID string) string {
+	if workflow.Name != "" {
+		return workflow.Name
+	}
+	return workflowID
 }
 
 func laneStatusFromRun(run domain.Run) string {
@@ -425,7 +435,7 @@ func stagesWaitForHuman(stages []domain.RequirementNodeStage) bool {
 	return false
 }
 
-// nodeChildRun returns the child run the SOP node currently references. A node
+// nodeChildRun returns the child run the LOOP node currently references. A node
 // whose link was cleared by a reset shows its planned stages, not an orphaned
 // older child. Reset and retry both clear ChildRunID while leaving the node
 // "pending", so a pending node never falls back. For any other status a
@@ -565,7 +575,7 @@ func overallRequirementStatus(issue domain.Issue, lanes []domain.RequirementLane
 	rank := map[string]int{"attention": 0, "waiting": 1, "active": 2, "succeeded": 3, "closed": 4, "not_started": 5}
 	best := "not_started"
 	started := 0
-	for _, lane := range lanes {
+	for _, lane := range requirementStatusLanes(lanes) {
 		if lane.Started {
 			started++
 		}
@@ -577,6 +587,39 @@ func overallRequirementStatus(issue domain.Issue, lanes []domain.RequirementLane
 		return "not_started"
 	}
 	return best
+}
+
+// requirementStatusLanes returns the lanes that decide a requirement's current
+// status. An orphan lane is a LOOP the requirement no longer binds; once it has
+// finished it is history (the drawer lists it under 「还跑过」) and must not
+// override the bound LOOP that ran after it, e.g. a default LOOP that failed to
+// start before the requirement was switched to another one. Orphans that are
+// still running or waiting are live work and keep counting. The console's
+// issueStatusLanes applies the same rule.
+//
+// A bound lane only counts once it has a run. A dispatch that never produced a
+// run (a failed enqueue leaves a failed task) marks the lane started/active
+// but has nothing to override the orphan lane with; the console only counts
+// queued/dispatched/running tasks as started, and the two must agree.
+func requirementStatusLanes(lanes []domain.RequirementLane) []domain.RequirementLane {
+	boundRun := false
+	for _, lane := range lanes {
+		if lane.Started && !lane.Orphan && lane.LatestRunID != "" {
+			boundRun = true
+			break
+		}
+	}
+	if !boundRun {
+		return lanes
+	}
+	out := make([]domain.RequirementLane, 0, len(lanes))
+	for _, lane := range lanes {
+		if lane.Orphan && lane.Status != "active" && lane.Status != "waiting" {
+			continue
+		}
+		out = append(out, lane)
+	}
+	return out
 }
 
 func requirementLifecycle(issue domain.Issue, lanes []domain.RequirementLane) []domain.RequirementStage {

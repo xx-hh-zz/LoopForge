@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/locale"
 
 	"github.com/gin-gonic/gin"
 )
@@ -17,7 +18,7 @@ type roomsHandlers struct {
 	runCache roomRunCache
 }
 
-// roomMaxSOPs bounds one multi-SOP dispatch.
+// roomMaxSOPs bounds one multi-LOOP dispatch.
 const roomMaxSOPs = 5
 
 type roomIssueRequest struct {
@@ -217,7 +218,7 @@ func (h *roomsHandlers) createIssue(c *gin.Context) {
 }
 
 // dispatchRoomIssue creates the issue behind a room dispatch and starts every
-// requested SOP, posting one dispatch card per lane. Errors are written to c.
+// requested LOOP, posting one dispatch card per lane. Errors are written to c.
 func (h *roomsHandlers) dispatchRoomIssue(c *gin.Context, room domain.ChatRoom, req roomIssueRequest) (roomIssueResult, bool) {
 	if len([]rune(req.Title)) > 200 || len([]rune(req.Description)) > 8000 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "标题或描述过长"})
@@ -230,26 +231,25 @@ func (h *roomsHandlers) dispatchRoomIssue(c *gin.Context, room domain.ChatRoom, 
 		c.JSON(http.StatusBadRequest, gin.H{"error": "title is required"})
 		return roomIssueResult{}, false
 	}
-	// Roles stay inside the SOP. A room can only start work by dispatching
+	// Roles stay inside the LOOP. A room can only start work by dispatching
 	// one or more workflows; a bare agentId does not assign or run anything.
 	if len(workflowIDs) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择要派发的 SOP"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择要派发的 LOOP"})
 		return roomIssueResult{}, false
 	}
 	if len(workflowIDs) > roomMaxSOPs {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("一次最多派给 %d 条 SOP", roomMaxSOPs)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("一次最多派给 %d 条 LOOP", roomMaxSOPs)})
 		return roomIssueResult{}, false
 	}
 	workflowNames := make([]string, len(workflowIDs))
 	for i, id := range workflowIDs {
 		wf, found := h.repo.Workflow(id)
 		if !found || (!wf.Generic && !catalogVisible(wf.ProjectID, wf.Shared, room.ProjectID)) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "SOP 不存在或不属于当前项目"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "LOOP 不存在或不属于当前项目"})
 			return roomIssueResult{}, false
 		}
 		workflowNames[i] = wf.Name
 	}
-	firstWorkflowID, firstWorkflowName := workflowIDs[0], workflowNames[0]
 	userID, author := h.roomActor(c)
 	if id := strings.TrimSpace(req.IssueID); id != "" {
 		existing, found := h.repo.Issue(id)
@@ -268,19 +268,12 @@ func (h *roomsHandlers) dispatchRoomIssue(c *gin.Context, room domain.ChatRoom, 
 		Priority:    "medium",
 		Kind:        "issue",
 		Source:      "local",
-		WorkflowID:  firstWorkflowID,
+		WorkflowID:  workflowIDs[0],
 	}
 	if userID > 0 {
 		issue.AssigneeUserID = userID
 	}
-	_, _, targetName := roomTarget(firstWorkflowID, firstWorkflowName, "", "")
-	if len(workflowIDs) > 1 {
-		quoted := make([]string, len(workflowNames))
-		for i, name := range workflowNames {
-			quoted[i] = "「" + fallbackName(name, workflowIDs[i]) + "」"
-		}
-		targetName = "SOP" + strings.Join(quoted, "、")
-	}
+	_, _, targetName := roomDispatchTarget(workflowIDs, workflowNames)
 	issue.AppendOperation(domain.IssueOperation{
 		Actor: author, ActorUserID: userID, Action: "create",
 		Detail: "从协作群「" + room.Name + "」建单，派给" + targetName,
@@ -296,14 +289,7 @@ func (h *roomsHandlers) dispatchRoomIssue(c *gin.Context, room domain.ChatRoom, 
 // dispatchToIssue starts each workflow on stored and records one dispatch
 // message per lane on the room timeline.
 func (h *roomsHandlers) dispatchToIssue(c *gin.Context, room domain.ChatRoom, stored domain.Issue, description string, workflowIDs, workflowNames []string, userID int64, author string) (roomIssueResult, bool) {
-	targetType, targetID, targetName := roomTarget(workflowIDs[0], workflowNames[0], "", "")
-	if len(workflowIDs) > 1 {
-		quoted := make([]string, len(workflowNames))
-		for i, name := range workflowNames {
-			quoted[i] = "「" + fallbackName(name, workflowIDs[i]) + "」"
-		}
-		targetType, targetName = "multi", "SOP"+strings.Join(quoted, "、")
-	}
+	targetType, targetID, targetName := roomDispatchTarget(workflowIDs, workflowNames)
 	result := roomIssueResult{Issue: stored}
 	base := domain.ChatMessage{
 		RoomID: room.ID, UserID: userID, Author: author, Kind: domain.ChatKindDispatch,
@@ -322,7 +308,7 @@ func (h *roomsHandlers) dispatchToIssue(c *gin.Context, room domain.ChatRoom, st
 		if i == 0 {
 			msg.Body = description
 		}
-		task, err := dispatchIssue(h.deps, dispatchRequest{IssueID: stored.ID, WorkflowID: wfID, TriggerUserID: userID})
+		task, err := dispatchIssue(h.deps, dispatchRequest{IssueID: stored.ID, WorkflowID: wfID, TriggerUserID: userID, Language: string(locale.Request(c.Request))})
 		if err != nil {
 			msg.DispatchError = err.Error()
 			errs = append(errs, "「"+fallbackName(workflowNames[i], wfID)+"」"+err.Error())
@@ -332,7 +318,7 @@ func (h *roomsHandlers) dispatchToIssue(c *gin.Context, room domain.ChatRoom, st
 			result.Tasks = append(result.Tasks, publicTask(task))
 			name := workflowNames[i]
 			_, _ = h.repo.PatchIssue(stored.ID, func(iss *domain.Issue) error {
-				iss.AppendOperation(domain.IssueOperation{Actor: author, ActorUserID: userID, Action: "dispatch", Detail: "协作群派发 SOP「" + name + "」"})
+				iss.AppendOperation(domain.IssueOperation{Actor: author, ActorUserID: userID, Action: "dispatch", Detail: "协作群派发 LOOP「" + name + "」"})
 				return nil
 			})
 		}
@@ -357,12 +343,27 @@ func (h *roomsHandlers) dispatchToIssue(c *gin.Context, room domain.ChatRoom, st
 	return result, true
 }
 
+// roomDispatchTarget describes the LOOPs a room dispatches to. A single LOOP
+// reuses roomTarget; several LOOPs become a "multi" target keyed by the first
+// LOOP and named after every LOOP in dispatch order.
+func roomDispatchTarget(workflowIDs, workflowNames []string) (typ, id, name string) {
+	typ, id, name = roomTarget(workflowIDs[0], workflowNames[0], "", "")
+	if len(workflowIDs) > 1 {
+		quoted := make([]string, len(workflowNames))
+		for i, workflowName := range workflowNames {
+			quoted[i] = "「" + fallbackName(workflowName, workflowIDs[i]) + "」"
+		}
+		typ, name = "multi", "LOOP"+strings.Join(quoted, "、")
+	}
+	return typ, id, name
+}
+
 func roomTarget(workflowID, workflowName, agentID, agentName string) (typ, id, name string) {
 	switch {
 	case workflowID != "" && agentID != "":
-		return "both", workflowID, "SOP「" + fallbackName(workflowName, workflowID) + "」和角色「" + fallbackName(agentName, agentID) + "」"
+		return "both", workflowID, "LOOP「" + fallbackName(workflowName, workflowID) + "」和角色「" + fallbackName(agentName, agentID) + "」"
 	case workflowID != "":
-		return "sop", workflowID, "SOP「" + fallbackName(workflowName, workflowID) + "」"
+		return "sop", workflowID, "LOOP「" + fallbackName(workflowName, workflowID) + "」"
 	default:
 		return "role", agentID, "角色「" + fallbackName(agentName, agentID) + "」"
 	}

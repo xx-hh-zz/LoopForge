@@ -14,7 +14,7 @@ import (
 func TestLifecycleResetSettleAndForceTerminate(t *testing.T) {
 	script := domain.WorkflowNode{ID: "script", Type: "script"}
 	agent := domain.WorkflowNode{ID: "agent", Type: "agent"}
-	wf := domain.WorkflowDefinition{ID: "wf", SandboxProfileID: "local", Nodes: []domain.WorkflowNode{script, agent}}
+	wf := domain.WorkflowDefinition{ID: "wf", SandboxProfileID: "test-native", Nodes: []domain.WorkflowNode{script, agent}}
 	run := domain.Run{ID: "life", Status: "running", WorkflowSnapshot: wf, Nodes: map[string]*domain.NodeRun{
 		"script": {NodeID: "script", Status: "running", Attempt: 2, SessionID: "script-session"},
 		"agent":  {NodeID: "agent", Status: "pending_input", Attempt: 1, SessionID: "agent-session"},
@@ -32,25 +32,25 @@ func TestLifecycleResetSettleAndForceTerminate(t *testing.T) {
 	}
 	resetNodeForResume(&run, nil, "x")
 	resetNodeForResume(&run, run.Nodes["done"], "x")
-	if !isTerminalRunStatus("cancelled") || isTerminalRunStatus("waiting") || hasRunningNode(run) {
+	if !domain.TerminalRunStatus("cancelled") || domain.TerminalRunStatus("waiting") || run.HasActiveNode() {
 		t.Fatal("status helpers")
 	}
 	run.Nodes["script"].Status, run.Nodes["agent"].Status = "succeeded", "succeeded"
-	status, msg, ok := settleStatusForCompletedGraph(wf, run)
+	status, msg, _, ok := settleStatusForCompletedGraph(wf, run)
 	if !ok || status != "succeeded" || msg == "" {
 		t.Fatalf("settle success = %q %q %v", status, msg, ok)
 	}
 	run.Nodes["agent"].Status = "waiting_approval"
-	if _, _, ok := settleStatusForCompletedGraph(wf, run); ok {
+	if _, _, _, ok := settleStatusForCompletedGraph(wf, run); ok {
 		t.Fatal("waiting graph settled")
 	}
 	run.Nodes["agent"].Status = "failed"
-	if status, _, ok := settleStatusForCompletedGraph(wf, run); !ok || status != "failed" {
+	if status, _, _, ok := settleStatusForCompletedGraph(wf, run); !ok || status != "failed" {
 		t.Fatal("failed graph not settled")
 	}
 	groupWF := wf
 	groupWF.CollaborationMode = "group"
-	if _, _, ok := settleStatusForCompletedGraph(groupWF, run); ok {
+	if _, _, _, ok := settleStatusForCompletedGraph(groupWF, run); ok {
 		t.Fatal("group graph settled")
 	}
 	scheduled := run
@@ -136,12 +136,12 @@ func TestArtifactFilesValidationCollectionAndRecovery(t *testing.T) {
 		t.Fatalf("directory artifact = %v", err)
 	}
 	bigPath := filepath.Join(workspace, "big")
-	if err := os.WriteFile(bigPath, make([]byte, maxArtifactBytes+1), 0o644); err != nil {
+	if err := os.WriteFile(bigPath, make([]byte, domain.MaxSOPArtifactBytes+1), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	bigNode := node
 	bigNode.ArtifactOutputs = []domain.ArtifactContract{{Name: "big", Path: "big", Required: true}}
-	if err := validateArtifactContracts(workspace, run, bigNode); err == nil || !strings.Contains(err.Error(), "exceeds") {
+	if err := validateArtifactContracts(workspace, run, bigNode); !errors.Is(err, errOutputTooLarge) {
 		t.Fatalf("big artifact = %v", err)
 	}
 
@@ -259,7 +259,7 @@ func TestSOPHandoffArchiveInputsInheritanceAndDiffs(t *testing.T) {
 
 func TestWorkspaceCleanupDecisionHelpers(t *testing.T) {
 	now := time.Now().UTC()
-	run := domain.Run{Status: "failed", UpdatedAt: now.Add(-idleFailedRunContainerTTL - time.Minute), Nodes: map[string]*domain.NodeRun{"n": {Status: "failed"}}}
+	run := domain.Run{Status: "failed", UpdatedAt: now.Add(-idleTerminalRunContainerTTL - time.Minute), Nodes: map[string]*domain.NodeRun{"n": {Status: "failed"}}}
 	if !runContainerIdle(run, now) {
 		t.Fatal("old failed run not idle")
 	}
@@ -277,8 +277,8 @@ func TestWorkspaceCleanupDecisionHelpers(t *testing.T) {
 	}
 	run.Nodes["n"].Status = "failed"
 	run.Status = "succeeded"
-	if runContainerIdle(run, now) {
-		t.Fatal("succeeded run idle")
+	if !runContainerIdle(run, now) {
+		t.Fatal("old succeeded run not idle")
 	}
 	run.Status = "failed"
 	run.WorkspaceCleanedAt = now
@@ -333,8 +333,8 @@ func TestSafeGitRefAndNodeFormattingHelpers(t *testing.T) {
 		"..bad.lock":            "bad-lock",
 		"":                      "run",
 	} {
-		if got := safeGitRefSegment(in); got != want {
-			t.Fatalf("safeGitRefSegment(%q)=%q want %q", in, got, want)
+		if got := domain.SafeGitRefSegment(in); got != want {
+			t.Fatalf("domain.SafeGitRefSegment(%q)=%q want %q", in, got, want)
 		}
 	}
 	if dockerImageBuildLabel(nil) != "沙箱镜像" {

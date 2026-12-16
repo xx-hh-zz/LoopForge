@@ -9,21 +9,12 @@ import (
 )
 
 func readyNodes(wf domain.WorkflowDefinition, r domain.Run) []domain.WorkflowNode {
-	deps := map[string][]string{}
-	for _, e := range wf.Edges {
-		deps[e.Target] = append(deps[e.Target], e.Source)
-	}
 	out := []domain.WorkflowNode{}
 	for _, n := range wf.Nodes {
-		if r.Nodes[n.ID].Status != "pending" {
+		if r.Nodes[n.ID] == nil || r.Nodes[n.ID].Status != "pending" {
 			continue
 		}
-		ready := true
-		for _, d := range deps[n.ID] {
-			if r.Nodes[d].Status != "succeeded" {
-				ready = false
-			}
-		}
+		ready, _, _ := nodeReadiness(wf, r, n)
 		if ready {
 			out = append(out, n)
 		}
@@ -42,8 +33,8 @@ func workflowForRun(s *repo.Store, run domain.Run) domain.WorkflowDefinition {
 	if run.WorkflowSnapshot.ID != "" {
 		// Compatibility: runs created before sandbox ownership moved to the
 		// workflow may have a frozen snapshot without sandboxProfileId. Keep
-		// the frozen graph and use the legacy default local profile so retries
-		// and approvals do not depend on later workflow edits.
+		// the frozen graph and use the default sandbox so retries and
+		// approvals do not depend on later workflow edits.
 		return defaultWorkflowSandboxProfile(run.WorkflowSnapshot)
 	}
 	wf, _ := latestWorkflowDefinition(s, run.WorkflowID)
@@ -52,7 +43,7 @@ func workflowForRun(s *repo.Store, run domain.Run) domain.WorkflowDefinition {
 
 func defaultWorkflowSandboxProfile(wf domain.WorkflowDefinition) domain.WorkflowDefinition {
 	if strings.TrimSpace(wf.SandboxProfileID) == "" {
-		wf.SandboxProfileID = "local"
+		wf.SandboxProfileID = repo.DefaultSandboxProfileID
 	}
 	return wf
 }
@@ -94,17 +85,30 @@ func descendants(wf domain.WorkflowDefinition, start string) map[string]bool {
 }
 
 func replayUpstreamSucceeded(run domain.Run, nodeID string) bool {
+	return workflowUpstreamSucceeded(run.WorkflowSnapshot, run, nodeID)
+}
+
+func workflowUpstreamSucceeded(wf domain.WorkflowDefinition, run domain.Run, nodeID string) bool {
+	for _, n := range wf.Nodes {
+		if n.ID == nodeID {
+			ready, _, _ := nodeReadiness(wf, run, n)
+			if !ready {
+				return false
+			}
+			break
+		}
+	}
 	seen := map[string]bool{nodeID: true}
 	queue := []string{nodeID}
 	for len(queue) > 0 {
 		target := queue[0]
 		queue = queue[1:]
-		for _, edge := range run.WorkflowSnapshot.Edges {
+		for _, edge := range wf.Edges {
 			if edge.Target != target || seen[edge.Source] {
 				continue
 			}
 			upstream := run.Nodes[edge.Source]
-			if upstream == nil || upstream.Status != "succeeded" {
+			if upstream == nil || (upstream.Status != "succeeded" && upstream.Status != "skipped") {
 				return false
 			}
 			seen[edge.Source] = true
@@ -115,52 +119,72 @@ func replayUpstreamSucceeded(run domain.Run, nodeID string) bool {
 }
 
 func allSucceeded(wf domain.WorkflowDefinition, r domain.Run) bool {
+	successfulSink := false
+	hasOutgoing := map[string]bool{}
+	for _, edge := range wf.Edges {
+		hasOutgoing[edge.Source] = true
+	}
 	for _, definition := range wf.Nodes {
 		n := r.Nodes[definition.ID]
-		if n == nil || n.Status != "succeeded" {
+		if n == nil || (n.Status != "succeeded" && n.Status != "skipped") {
+			return false
+		}
+		if n.Status == "succeeded" && !hasOutgoing[definition.ID] {
+			successfulSink = true
+		}
+	}
+	return len(wf.Nodes) == 0 || successfulSink
+}
+
+func allRoutingFinished(wf domain.WorkflowDefinition, r domain.Run) bool {
+	if len(wf.Nodes) == 0 {
+		return false
+	}
+	for _, node := range wf.Nodes {
+		nr := r.Nodes[node.ID]
+		if nr == nil || (nr.Status != "succeeded" && nr.Status != "skipped") {
 			return false
 		}
 	}
 	return true
 }
 
-func hasWaiting(wf domain.WorkflowDefinition, r domain.Run) bool {
+// firstNodeWithStatus returns the first node, in workflow definition order,
+// whose run state has the given status. Run nodes absent from the definition
+// are ignored.
+func firstNodeWithStatus(wf domain.WorkflowDefinition, r domain.Run, status string) (domain.WorkflowNode, bool) {
 	for _, definition := range wf.Nodes {
-		if n := r.Nodes[definition.ID]; n != nil && n.Status == "waiting_approval" {
-			return true
-		}
-	}
-	return false
-}
-
-// cancelledNode returns a node stopped by a cancel that nothing will run
-// again unless an operator resumes it.
-func cancelledNode(wf domain.WorkflowDefinition, r domain.Run) (domain.WorkflowNode, bool) {
-	for _, definition := range wf.Nodes {
-		if n := r.Nodes[definition.ID]; n != nil && n.Status == "cancelled" {
+		if n := r.Nodes[definition.ID]; n != nil && n.Status == status {
 			return definition, true
 		}
 	}
 	return domain.WorkflowNode{}, false
 }
 
-func hasFailed(wf domain.WorkflowDefinition, r domain.Run) bool {
-	for _, definition := range wf.Nodes {
-		if n := r.Nodes[definition.ID]; n != nil && n.Status == "failed" {
-			return true
-		}
-	}
-	return false
+func hasWaiting(wf domain.WorkflowDefinition, r domain.Run) bool {
+	_, ok := firstNodeWithStatus(wf, r, "waiting_approval")
+	return ok
 }
 
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
+// cancelledNode returns a node stopped by a cancel that nothing will run
+// again unless an operator resumes it.
+func cancelledNode(wf domain.WorkflowDefinition, r domain.Run) (domain.WorkflowNode, bool) {
+	return firstNodeWithStatus(wf, r, "cancelled")
+}
+
+func hasFailed(wf domain.WorkflowDefinition, r domain.Run) bool {
+	_, ok := firstNodeWithStatus(wf, r, "failed")
+	return ok
 }
 
 func validate(wf domain.WorkflowDefinition) error {
+	return validateWithStore(nil, wf)
+}
+
+func validateWithStore(st *repo.Store, wf domain.WorkflowDefinition) error {
+	if err := domain.ValidateWorkflowKnowledge(wf); err != nil {
+		return err
+	}
 	if err := domain.ValidateWorkflowPreparation(wf); err != nil {
 		return err
 	}
@@ -176,52 +200,8 @@ func validate(wf domain.WorkflowDefinition) error {
 			return fmt.Errorf("duplicate node %s", n.ID)
 		}
 		ids[n.ID] = true
-		switch n.Type {
-		case "agent", "approval":
-		case "sop":
-			if strings.TrimSpace(n.SOPWorkflowID) == "" {
-				return fmt.Errorf("node %s sopWorkflowId is required", n.ID)
-			}
-			if strings.TrimSpace(n.SOPWorkflowID) == strings.TrimSpace(wf.ID) {
-				return fmt.Errorf("node %s cannot reference its own workflow", n.ID)
-			}
-		case "script", "command":
-			language := n.ScriptLanguage
-			script := n.Script
-			if n.Type == "command" {
-				language, script = "shell", n.Command
-			}
-			if language == "" {
-				language = "shell"
-			}
-			if language != "shell" && language != "python" {
-				return fmt.Errorf("node %s has invalid scriptLanguage %q", n.ID, language)
-			}
-			if strings.TrimSpace(script) == "" {
-				return fmt.Errorf("node %s script is required", n.ID)
-			}
-		default:
-			return fmt.Errorf("node %s has invalid type %q", n.ID, n.Type)
-		}
-		if n.OnFailure != "" && n.OnFailure != "fail" && n.OnFailure != "reject" && n.OnFailure != "human" && n.OnFailure != "loop" {
-			return fmt.Errorf("node %s has invalid onFailure %q", n.ID, n.OnFailure)
-		}
-		if scope := strings.TrimSpace(n.ExecutionScope); scope != "" && scope != domain.ExecutionScopeRun && scope != domain.ExecutionScopeRepositories {
-			return fmt.Errorf("node %s has invalid executionScope %q", n.ID, scope)
-		}
-		if n.RetryStrategy != "" && n.RetryStrategy != "targeted_fix" && n.RetryStrategy != "full_redo" {
-			return fmt.Errorf("node %s has invalid retryStrategy %q", n.ID, n.RetryStrategy)
-		}
-		artifactNames := map[string]bool{}
-		for _, contract := range n.ArtifactOutputs {
-			clean := filepath.Clean(contract.Path)
-			if contract.Name == "" || clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
-				return fmt.Errorf("node %s has invalid artifact contract %q", n.ID, contract.Name)
-			}
-			if artifactNames[contract.Name] {
-				return fmt.Errorf("node %s has duplicate artifact %s", n.ID, contract.Name)
-			}
-			artifactNames[contract.Name] = true
+		if err := validateNode(wf.ID, n); err != nil {
+			return err
 		}
 	}
 	for _, n := range wf.Nodes {
@@ -232,9 +212,81 @@ func validate(wf domain.WorkflowDefinition) error {
 			return fmt.Errorf("node %s reject target is required", n.ID)
 		}
 	}
+	var routingErr error
+	if st != nil {
+		routingErr = ValidateWorkflowRoutingWithStore(st, wf)
+	} else {
+		routingErr = validateRouting(wf)
+	}
+	if routingErr != nil {
+		return routingErr
+	}
+	return validateDAG(ids, wf.Edges)
+}
+
+// validateNode checks one node's own fields: its type-specific settings, the
+// onFailure/executionScope/retryStrategy enums and its artifact contracts.
+// workflowID guards sop nodes against referencing their own workflow.
+func validateNode(workflowID string, n domain.WorkflowNode) error {
+	switch n.Type {
+	case "agent", "approval":
+	case "sop":
+		if strings.TrimSpace(n.SOPWorkflowID) == "" {
+			return fmt.Errorf("node %s sopWorkflowId is required", n.ID)
+		}
+		if strings.TrimSpace(n.SOPWorkflowID) == strings.TrimSpace(workflowID) {
+			return fmt.Errorf("node %s cannot reference its own workflow", n.ID)
+		}
+	case "script", "command":
+		language := n.ScriptLanguage
+		script := n.Script
+		if n.Type == "command" {
+			language, script = "shell", n.Command
+		}
+		if language == "" {
+			language = "shell"
+		}
+		if language != "shell" && language != "python" {
+			return fmt.Errorf("node %s has invalid scriptLanguage %q", n.ID, language)
+		}
+		if strings.TrimSpace(script) == "" {
+			return fmt.Errorf("node %s script is required", n.ID)
+		}
+	default:
+		return fmt.Errorf("node %s has invalid type %q", n.ID, n.Type)
+	}
+	if n.OnFailure != "" && n.OnFailure != "fail" && n.OnFailure != "reject" && n.OnFailure != "human" && n.OnFailure != "loop" {
+		return fmt.Errorf("node %s has invalid onFailure %q", n.ID, n.OnFailure)
+	}
+	if scope := strings.TrimSpace(n.ExecutionScope); scope != "" && scope != domain.ExecutionScopeRun && scope != domain.ExecutionScopeRepositories {
+		return fmt.Errorf("node %s has invalid executionScope %q", n.ID, scope)
+	}
+	if n.RetryStrategy != "" && n.RetryStrategy != "targeted_fix" && n.RetryStrategy != "full_redo" {
+		return fmt.Errorf("node %s has invalid retryStrategy %q", n.ID, n.RetryStrategy)
+	}
+	if err := validateJoinRule(n); err != nil {
+		return err
+	}
+	artifactNames := map[string]bool{}
+	for _, contract := range n.ArtifactOutputs {
+		clean := filepath.Clean(contract.Path)
+		if contract.Name == "" || clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
+			return fmt.Errorf("node %s has invalid artifact contract %q", n.ID, contract.Name)
+		}
+		if artifactNames[contract.Name] {
+			return fmt.Errorf("node %s has duplicate artifact %s", n.ID, contract.Name)
+		}
+		artifactNames[contract.Name] = true
+	}
+	return nil
+}
+
+// validateDAG rejects edges that reference unknown node ids and, via Kahn's
+// topological sort, any cycle among the nodes in ids.
+func validateDAG(ids map[string]bool, edges []domain.WorkflowEdge) error {
 	indegree := map[string]int{}
 	adj := map[string][]string{}
-	for _, e := range wf.Edges {
+	for _, e := range edges {
 		if !ids[e.Source] || !ids[e.Target] {
 			return fmt.Errorf("edge references missing node")
 		}

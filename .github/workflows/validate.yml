@@ -14,7 +14,10 @@ defaults:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    # ubuntu-latest is Ubuntu 26.04, and actions/setup-python does not have
+    # a Python 3.8 build for it. Keep the 3.8 cell on Ubuntu 22.04, where
+    # the required Python 3.8 toolchain is available.
+    runs-on: ${{ matrix.python-version == '3.8' && 'ubuntu-22.04' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:

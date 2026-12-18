@@ -118,7 +118,7 @@ func (h *assistantHandlers) runScheduleJobPromptResult(job domain.ScheduleJob, o
 		if !ok {
 			return result, fmt.Errorf("定时任务使用平台共享 Key 执行，只能用平台管理员允许的模型（%s），任务指定的 %s 不在其中，本次没有运行；请在定时任务里改选允许的模型，或在个人配置中填写自己的 Key", strings.Join(shared, "、"), model)
 		}
-		model = allowed
+		model = scheduleNormalizeModel(allowed)
 	}
 	refs, err := h.normalizeScheduledReferencesIn(ctx, job.ProjectID, job.References)
 	if err != nil {
@@ -301,7 +301,7 @@ func (h *assistantHandlers) scheduleJobRunAsUser(job domain.ScheduleJob, model s
 	if !scheduleProjectWriter(h.repo, job.ProjectID, user) {
 		return domain.User{}, nil, fmt.Errorf("%s 已不是该项目的可写成员，请编辑并保存一次任务，以你的凭据执行", name)
 	}
-	engine, _ := assistantModelEngine(scheduledAssistantDefault(h.repo, user, job.ProjectID, model))
+	engine, _ := assistantModelEngine(scheduledAssistantDefault(h.repo, user, job.ProjectID, scheduleNormalizeModel(model)))
 	runUser, shared, ok := scheduleCredentialUser(h.repo, user, job.ProjectID, engine)
 	if !ok {
 		if assistantModelUnspecified(model) {

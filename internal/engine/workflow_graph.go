@@ -10,11 +10,45 @@ import (
 
 func readyNodes(wf domain.WorkflowDefinition, r domain.Run) []domain.WorkflowNode {
 	out := []domain.WorkflowNode{}
+	definitions := map[string]domain.WorkflowNode{}
 	for _, n := range wf.Nodes {
-		if r.Nodes[n.ID] == nil || r.Nodes[n.ID].Status != "pending" {
+		definitions[n.ID] = n
+		if n.RunPolicy == "always" || r.Nodes[n.ID] == nil || r.Nodes[n.ID].Status != "pending" {
 			continue
 		}
 		ready, _, _ := nodeReadiness(wf, r, n)
+		if ready {
+			out = append(out, n)
+		}
+	}
+	// Ordinary work and human decisions always win over finalizers. Once no
+	// ordinary node can advance, pending finalizers run even if an upstream
+	// failure left its unreachable successors pending.
+	if len(out) > 0 || r.HasActiveNode() || hasWaiting(wf, r) {
+		return out
+	}
+	for _, n := range wf.Nodes {
+		if n.RunPolicy != "always" || r.Nodes[n.ID] == nil || r.Nodes[n.ID].Status != "pending" {
+			continue
+		}
+		ready := true
+		for _, edge := range wf.Edges {
+			if edge.Target != n.ID || definitions[edge.Source].RunPolicy != "always" {
+				continue
+			}
+			// Preserve ordering between multiple finalizers only while the previous
+			// one is still in flight. Ordinary pending sources are unreachable at
+			// this point; failed/skipped sources are valid finalizer inputs.
+			source := r.Nodes[edge.Source]
+			if source == nil {
+				ready = false
+				break
+			}
+			if status := source.Status; status != "succeeded" && status != "failed" && status != "skipped" {
+				ready = false
+				break
+			}
+		}
 		if ready {
 			out = append(out, n)
 		}
@@ -91,6 +125,11 @@ func replayUpstreamSucceeded(run domain.Run, nodeID string) bool {
 func workflowUpstreamSucceeded(wf domain.WorkflowDefinition, run domain.Run, nodeID string) bool {
 	for _, n := range wf.Nodes {
 		if n.ID == nodeID {
+			if n.RunPolicy == "always" {
+				// A finalizer reports an upstream failure, so requiring that same
+				// upstream to succeed would make a failed notification impossible to retry.
+				return true
+			}
 			ready, _, _ := nodeReadiness(wf, run, n)
 			if !ready {
 				return false
@@ -221,7 +260,30 @@ func validateWithStore(st *repo.Store, wf domain.WorkflowDefinition) error {
 	if routingErr != nil {
 		return routingErr
 	}
-	return validateDAG(ids, wf.Edges)
+	if err := validateDAG(ids, wf.Edges); err != nil {
+		return err
+	}
+	return validateFinalizerTopology(wf)
+}
+
+func validateFinalizerTopology(wf domain.WorkflowDefinition) error {
+	byID := map[string]domain.WorkflowNode{}
+	for _, node := range wf.Nodes {
+		byID[node.ID] = node
+	}
+	incoming := map[string]int{}
+	for _, edge := range wf.Edges {
+		incoming[edge.Target]++
+		if byID[edge.Source].RunPolicy == "always" && byID[edge.Target].RunPolicy != "always" {
+			return fmt.Errorf("finalizer %s cannot unblock ordinary node %s after an upstream failure", edge.Source, edge.Target)
+		}
+	}
+	for _, node := range wf.Nodes {
+		if node.RunPolicy == "always" && incoming[node.ID] == 0 {
+			return fmt.Errorf("finalizer %s requires an incoming edge", node.ID)
+		}
+	}
+	return nil
 }
 
 // validateNode checks one node's own fields: its type-specific settings, the
@@ -254,6 +316,34 @@ func validateNode(workflowID string, n domain.WorkflowNode) error {
 		}
 	default:
 		return fmt.Errorf("node %s has invalid type %q", n.ID, n.Type)
+	}
+	if n.RunPolicy != "" && n.RunPolicy != "always" {
+		return fmt.Errorf("node %s has invalid runPolicy %q", n.ID, n.RunPolicy)
+	}
+	if n.RunPolicy == "always" && (n.Type == "approval" || n.RejectTo != "") {
+		return fmt.Errorf("node %s finalizer cannot be an approval or reject work upstream", n.ID)
+	}
+	if n.Type != "approval" && (n.ApprovalTimeoutSeconds != 0 || n.ApprovalTimeoutAction != "" || n.OnRejected != "") {
+		return fmt.Errorf("node %s approval settings require an approval node", n.ID)
+	}
+	if n.ApprovalTimeoutSeconds < 0 || n.ApprovalTimeoutSeconds > 7*24*60*60 {
+		return fmt.Errorf("node %s approvalTimeoutSeconds must be between 0 and 604800", n.ID)
+	}
+	switch n.ApprovalTimeoutAction {
+	case "", "approve", "cancel":
+	default:
+		return fmt.Errorf("node %s has invalid approvalTimeoutAction %q", n.ID, n.ApprovalTimeoutAction)
+	}
+	switch n.OnRejected {
+	case "", "cancel":
+	default:
+		return fmt.Errorf("node %s has invalid onRejected %q", n.ID, n.OnRejected)
+	}
+	if n.OnRejected == "cancel" && n.RejectTo != "" {
+		return fmt.Errorf("node %s cannot combine onRejected=cancel with rejectTo", n.ID)
+	}
+	if n.ApprovalTimeoutAction == "cancel" && n.ApprovalTimeoutSeconds > 0 && n.OnRejected != "cancel" {
+		return fmt.Errorf("node %s timeout cancellation requires onRejected=cancel", n.ID)
 	}
 	if n.OnFailure != "" && n.OnFailure != "fail" && n.OnFailure != "reject" && n.OnFailure != "human" && n.OnFailure != "loop" {
 		return fmt.Errorf("node %s has invalid onFailure %q", n.ID, n.OnFailure)

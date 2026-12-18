@@ -621,6 +621,31 @@ small {
   min-height: 0;
   scroll-behavior: auto;
 }
+.message-scroll-to-bottom {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 10;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: #f8f8f8;
+  color: var(--foreground);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--shadow) 22%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.15s ease, opacity 0.15s ease, box-shadow 0.15s ease;
+}
+.message-scroll-to-bottom:hover {
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--user-message-bg) 70%, transparent);
+  transform: translateY(-1px);
+}
+.message-scroll-to-bottom:active {
+  transform: translateY(0);
+}
 .message-scroll:hover,
 .message-scroll:focus-within {
   --message-scrollbar-thumb: color-mix(in srgb, var(--muted) 46%, transparent);

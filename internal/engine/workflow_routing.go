@@ -613,7 +613,7 @@ func propagateSkipped(wf domain.WorkflowDefinition, run *domain.Run) bool {
 		pass := false
 		for _, node := range wf.Nodes {
 			nr := run.Nodes[node.ID]
-			if nr == nil || nr.Status != "pending" {
+			if node.RunPolicy == "always" || nr == nil || nr.Status != "pending" {
 				continue
 			}
 			_, skip, reason := nodeReadiness(wf, *run, node)

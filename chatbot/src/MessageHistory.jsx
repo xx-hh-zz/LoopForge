@@ -28,6 +28,7 @@ export default function MessageHistory({
 }) {
   const [limit, setLimit] = useState(pageSize);
   const [readingFrom, setReadingFrom] = useState(null);
+  const [showScrollButton, setShowScrollButton] = useState(false);
   const anchor = useRef(null);
   const columnRef = useRef(null);
   const pendingJumpRef = useRef(null);
@@ -50,7 +51,13 @@ export default function MessageHistory({
 
   useLayoutEffect(() => {
     follow.current = true;
-  }, [follow]);
+    // When the history is remounted (e.g. after switching sessions), the
+    // browser starts the scroller at the top. Force it to the bottom before
+    // the first paint so long conversations do not appear to jump to the top.
+    if (scroll.current) {
+      scroll.current.scrollTop = scroll.current.scrollHeight;
+    }
+  }, [follow, scroll]);
 
   const clearJumpLock = useCallback(() => {
     jumpLockRef.current = null;
@@ -287,13 +294,33 @@ export default function MessageHistory({
     const scrollingUp = el.scrollTop < prevTop - 2;
     const atBottom = scrollingUp ? distFromBottom < 12 : distFromBottom < 110;
     follow.current = atBottom;
+    setShowScrollButton(!atBottom);
     // Keep the passage on screen if another message arrives while reading.
     setReadingFrom(atBottom ? null : first);
     scheduleMeasure();
   }
 
+  const scrollToBottom = useCallback(() => {
+    const scroller = scroll.current;
+    if (!scroller) return;
+    follow.current = true;
+    setShowScrollButton(false);
+    setReadingFrom(null);
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
+  }, [scroll, follow]);
+
   return (
     <div className="message-stage">
+      {showScrollButton ? (
+        <button
+          type="button"
+          className="message-scroll-to-bottom"
+          aria-label="回到底部"
+          onClick={scrollToBottom}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+        </button>
+      ) : null}
       <div className="message-scroll" ref={scroll} onScroll={onScroll}>
         <div className="message-column" ref={columnRef}>
           {loading ? <div className="loading-session">正在恢复对话…</div> : null}

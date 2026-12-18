@@ -277,7 +277,7 @@ func (h *assistantHandlers) handleBotCardAction(ctx context.Context, bot domain.
 	if !ok || run.ExecutionContext.ProjectID != bot.ProjectID {
 		return "运行已不存在，无法执行此操作。", nil
 	}
-	if item.Action != "decline" {
+	if item.Action != "decline" && item.Action != "cancel" {
 		if issue, found := h.repo.Issue(run.ExecutionContext.IssueID); found && issue.ExecutionBlockedReason() != "" {
 			return issue.ExecutionBlockedReason(), nil
 		}
@@ -301,13 +301,19 @@ func (h *assistantHandlers) handleBotCardAction(ctx context.Context, bot domain.
 		err = h.engine.ResumePaused(delivery.RunID, note, expected)
 	case "reject":
 		err = h.engine.Reject(delivery.RunID, domain.RejectRequest{NodeID: delivery.NodeID, Reason: note}, expected)
+	case "cancel":
+		var handled bool
+		handled, err = h.engine.CancelRejectedApproval(delivery.RunID, delivery.NodeID, note, expected)
+		if !handled && err == nil {
+			err = errors.New("当前节点未配置拒绝并终止")
+		}
 	default:
 		return "此按钮已处理，请查看最新消息。", nil
 	}
 	if err != nil {
 		return "操作未完成，请在平台查看当前运行状态。", nil
 	}
-	done := fmt.Sprintf("「%s」操作已完成：%s。", delivery.SourceName, map[string]string{"approve": "确认通过，继续流程", "retry": "重试当前节点", "pass": "手动通过节点", "decline": "不再重试", "resume": "继续运行", "reject": "退回上游"}[item.Action])
+	done := fmt.Sprintf("「%s」操作已完成：%s。", delivery.SourceName, map[string]string{"approve": "确认通过，继续流程", "retry": "重试当前节点", "pass": "手动通过节点", "decline": "不再重试", "resume": "继续运行", "reject": "退回上游", "cancel": "已拒绝并终止流程"}[item.Action])
 	if conv.ChatType == "group" {
 		done += "操作人：" + botinteraction.DisplayName(user) + "。"
 	}

@@ -534,6 +534,13 @@ func firstNonEmpty(values ...string) string {
 // silently switches to another, possibly more expensive, model.
 func scheduledRunModel(ctx context.Context, requested string, user domain.User) (string, error) {
 	requested = strings.TrimSpace(requested)
+	// Normalize legacy model forms such as "kimi-k2.6" or "kimi:kimi-k2.6"
+	// to the canonical "kimi:k2.6" form that assistantModelEngine expects.
+	if engine, id, ok := strings.Cut(requested, ":"); ok && runtime.IsAgentCLI(engine) {
+		requested = engine + ":" + strings.TrimPrefix(id, engine+"-")
+	} else if engine, id, ok := strings.Cut(requested, "-"); ok && runtime.IsAgentCLI(engine) && id != "" {
+		requested = engine + ":" + strings.TrimPrefix(id, engine+"-")
+	}
 	engine, id := assistantModelEngine(requested)
 	if engine == assistantEngineCodeBuddy {
 		env := user.CodeBuddyInternetEnvironment
@@ -548,8 +555,11 @@ func scheduledRunModel(ctx context.Context, requested string, user domain.User) 
 		if model := assistantAllowedModel(id, loadAssistantModels(env, user.CodeBuddyAPIKey)); model == id {
 			return model, nil
 		}
-	} else if model := assistantAllowedUserModel(requested, assistantModelCatalog{}, user); model == requested {
-		return model, nil
+	} else if assistantValidEngineModel(id) {
+		// Non-CodeBuddy CLI: the caller already verified the credential
+		// (personal key or platform shared key). Keep the canonical engine:id
+		// form for downstream execution.
+		return requested, nil
 	}
 	return "", fmt.Errorf("定时任务指定的模型 %s 在负责人的账号下不可用，本次没有运行；请在定时任务里改选可用的模型", requested)
 }

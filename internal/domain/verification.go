@@ -85,6 +85,17 @@ func ValidateVerificationGate(gate VerificationGate) error {
 	default:
 		return fmt.Errorf("verification gate %s has invalid mode %q", gate.ID, gate.Mode)
 	}
+	if gate.InconclusiveExitCode < 0 || gate.InconclusiveExitCode > 255 {
+		return fmt.Errorf("verification gate %s has invalid inconclusiveExitCode %d", gate.ID, gate.InconclusiveExitCode)
+	}
+	switch strings.ToLower(strings.TrimSpace(gate.OnInconclusive)) {
+	case "", "human", "fail":
+	default:
+		return fmt.Errorf("verification gate %s has invalid onInconclusive %q", gate.ID, gate.OnInconclusive)
+	}
+	if strings.TrimSpace(gate.OnInconclusive) != "" && gate.InconclusiveExitCode == 0 {
+		return fmt.Errorf("verification gate %s requires inconclusiveExitCode when onInconclusive is set", gate.ID)
+	}
 	scope := strings.TrimSpace(gate.ExecutionScope)
 	if scope != "" && scope != ExecutionScopeRun && scope != ExecutionScopeRepositories {
 		return fmt.Errorf("verification gate %s has invalid executionScope %q", gate.ID, gate.ExecutionScope)

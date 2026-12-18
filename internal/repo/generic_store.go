@@ -275,6 +275,11 @@ func (r *CatalogRepo) AgentShadowsTemplateOutside(agent domain.AgentDefinition, 
 func (r *CatalogRepo) WorkflowNamesUsingAgent(agent domain.AgentDefinition) []string {
 	var names []string
 	for _, workflow := range r.Workflows() {
+		// Generic templates are not runnable workflows; references inside a
+		// template should not prevent deleting a project role.
+		if workflow.Generic {
+			continue
+		}
 		// A project-owned role can only be referenced by workflows in its
 		// project.  Do not let an unrelated project's stale/colliding node
 		// prevent deleting the role. Shared roles remain globally referenced.

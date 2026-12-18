@@ -160,33 +160,34 @@ const RunOutputPreviewChars = 2500
 const RunFailureTailChars = 600
 
 type NodeRun struct {
-	KnowledgeReads  []KnowledgeRead `json:"knowledgeReads,omitempty"`
-	NodeID          string          `json:"nodeId"`
-	Status          string          `json:"status"`
-	Attempt         int             `json:"attempt"`
-	ReworkCount     int             `json:"reworkCount"`
-	SandboxID       string          `json:"sandboxId,omitempty"`
-	Output          string          `json:"output,omitempty"`
-	OutputTail      string          `json:"outputTail,omitempty"`
-	Error           string          `json:"error,omitempty"`
-	RecoveryState   string          `json:"recoveryState,omitempty"`
-	FailureKind     string          `json:"failureKind,omitempty"` // derived for public run views
-	Provider        string          `json:"provider,omitempty"`
-	Model           string          `json:"model,omitempty"`
-	SessionID       string          `json:"sessionId,omitempty"`
-	ResumeSessionID string          `json:"resumeSessionId,omitempty"`
-	Activity        string          `json:"activity,omitempty"`
-	Feedback        string          `json:"feedback,omitempty"`
-	Usage           TokenUsage      `json:"usage"`
-	UsageSessionID  string          `json:"usageSessionId,omitempty"`
-	UsageCursor     TokenUsage      `json:"usageCursor,omitempty"`
-	ToolCalls       int             `json:"toolCalls"`
-	GateResult      *GateResult     `json:"gateResult,omitempty"`
-	RouteDecision   *RouteDecision  `json:"routeDecision,omitempty"`
-	SkipReason      string          `json:"skipReason,omitempty"`
-	ChildRunID      string          `json:"childRunId,omitempty"`
-	StartedAt       time.Time       `json:"startedAt,omitzero"`
-	FinishedAt      time.Time       `json:"finishedAt,omitzero"`
+	KnowledgeReads   []KnowledgeRead `json:"knowledgeReads,omitempty"`
+	NodeID           string          `json:"nodeId"`
+	Status           string          `json:"status"`
+	Attempt          int             `json:"attempt"`
+	ReworkCount      int             `json:"reworkCount"`
+	SandboxID        string          `json:"sandboxId,omitempty"`
+	Output           string          `json:"output,omitempty"`
+	OutputTail       string          `json:"outputTail,omitempty"`
+	Error            string          `json:"error,omitempty"`
+	RecoveryState    string          `json:"recoveryState,omitempty"`
+	FailureKind      string          `json:"failureKind,omitempty"` // derived for public run views
+	Provider         string          `json:"provider,omitempty"`
+	Model            string          `json:"model,omitempty"`
+	SessionID        string          `json:"sessionId,omitempty"`
+	ResumeSessionID  string          `json:"resumeSessionId,omitempty"`
+	Activity         string          `json:"activity,omitempty"`
+	Feedback         string          `json:"feedback,omitempty"`
+	Usage            TokenUsage      `json:"usage"`
+	UsageSessionID   string          `json:"usageSessionId,omitempty"`
+	UsageCursor      TokenUsage      `json:"usageCursor,omitempty"`
+	ToolCalls        int             `json:"toolCalls"`
+	GateResult       *GateResult     `json:"gateResult,omitempty"`
+	RouteDecision    *RouteDecision  `json:"routeDecision,omitempty"`
+	SkipReason       string          `json:"skipReason,omitempty"`
+	ChildRunID       string          `json:"childRunId,omitempty"`
+	StartedAt        time.Time       `json:"startedAt,omitzero"`
+	FinishedAt       time.Time       `json:"finishedAt,omitzero"`
+	ApprovalDeadline time.Time       `json:"approvalDeadline,omitzero"`
 
 	// LegacyRoutingReplay marks an explicit replay of an already attempted
 	// artifact router whose original role configuration was not recorded.

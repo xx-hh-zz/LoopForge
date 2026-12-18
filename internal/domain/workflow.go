@@ -15,6 +15,11 @@ type VerificationGate struct {
 	Commands  []string `json:"commands,omitempty"`
 	Required  bool     `json:"required"`
 	OnFailure string   `json:"onFailure,omitempty"` // loop, reject, fail, human
+	// InconclusiveExitCode separates an unsuccessful check from an unavailable
+	// external signal (for example a GitHub API timeout). The latter must not
+	// consume a code-repair iteration. Zero disables the special routing.
+	InconclusiveExitCode int    `json:"inconclusiveExitCode,omitempty"`
+	OnInconclusive       string `json:"onInconclusive,omitempty"` // human (default), fail
 	// ExecutionScope is required for command gates: run or repositories.
 	ExecutionScope string `json:"executionScope,omitempty"`
 }
@@ -55,8 +60,17 @@ type WorkflowNode struct {
 	// MetricStage explicitly assigns this node's execution time to a Loop phase.
 	// Empty means a legacy workflow without a classification; "none" opts out.
 	MetricStage string `json:"metricStage,omitempty"` // clarification, development, testing, none
-	AgentID     string `json:"agentId,omitempty"`
-	ExecutorID  string `json:"executorId,omitempty"`
+	// RunPolicy=always marks a terminal notifier/finalizer. It runs once no
+	// ordinary work can advance, including when an upstream node failed. The
+	// original failure still determines the Run status after the finalizer.
+	RunPolicy string `json:"runPolicy,omitempty"` // always
+	// ApprovalTimeoutSeconds enables a durable decision deadline for approval
+	// nodes. Zero waits indefinitely. TimeoutAction defaults to approve.
+	ApprovalTimeoutSeconds int    `json:"approvalTimeoutSeconds,omitempty"`
+	ApprovalTimeoutAction  string `json:"approvalTimeoutAction,omitempty"` // approve, cancel
+	OnRejected             string `json:"onRejected,omitempty"`            // cancel (empty = only rejectTo rework)
+	AgentID                string `json:"agentId,omitempty"`
+	ExecutorID             string `json:"executorId,omitempty"`
 	// SOPWorkflowID is the referenced workflow when Type is "sop".
 	SOPWorkflowID string `json:"sopWorkflowId,omitempty"`
 	// RunOnWorkspaceRebuild replays this script when restoring an already-used environment.

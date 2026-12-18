@@ -20,6 +20,10 @@ func (e *Engine) waitApproval(runID string, node domain.WorkflowNode, msg string
 		nr.Status = "waiting_approval"
 		nr.RecoveryState = domain.RunRecoveryNone
 		nr.FinishedAt = time.Now().UTC()
+		nr.ApprovalDeadline = time.Time{}
+		if node.Type == "approval" && node.ApprovalTimeoutSeconds > 0 {
+			nr.ApprovalDeadline = nr.FinishedAt.Add(time.Duration(node.ApprovalTimeoutSeconds) * time.Second)
+		}
 		e.event(r, node.ID, "gate.waiting", msg)
 	})
 }
@@ -70,6 +74,7 @@ func (e *Engine) nodeFailedAt(runID string, node domain.WorkflowNode, attempt, g
 			// {{feedback}} instead of making the next attempt rediscover it.
 			nr.Feedback = err.Error()
 			nr.Status = "pending"
+			nr.ApprovalDeadline = time.Time{}
 			nr.ChildRunID = ""
 			e.event(r, node.ID, "node.retry", "执行失败，准备重试："+err.Error())
 		} else if !configurationFailure && gateReworkReject(allowReject, nr) && reworkBudget {
@@ -429,6 +434,11 @@ func (e *Engine) finishAtReason(id string, generation int, status, msg string, r
 		}
 		if reason == finishAllSinksSkipped && (!allRoutingFinished(workflowForRun(e.repo, *r), *r) || allSucceeded(workflowForRun(e.repo, *r), *r)) {
 			ignored = true
+			return
+		}
+		if status == "failed" && len(readyNodes(workflowForRun(e.repo, *r), *r)) > 0 {
+			ignored = true
+			e.event(r, "", "run.finish_ignored", "仍有可执行节点或收尾节点，忽略过期的失败收尾")
 			return
 		}
 		if status == "failed" && hasActiveNode(*r) {

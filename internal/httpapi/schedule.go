@@ -14,6 +14,7 @@ import (
 	"agentflow/internal/engine"
 	"agentflow/internal/locale"
 	"agentflow/internal/repo"
+	"agentflow/internal/runtime"
 	"agentflow/internal/schedule"
 
 	"github.com/gin-gonic/gin"
@@ -280,6 +281,17 @@ func (h *scheduleHandlers) scheduleJobs(c *gin.Context) {
 // under the row lock against the stored job, which another save may have
 // edited or moved meanwhile; then the save gets 409. A false return means the
 // response has been written.
+func scheduleNormalizeModel(model string) string {
+	model = strings.TrimSpace(model)
+	if engine, id, ok := strings.Cut(model, ":"); ok && runtime.IsAgentCLI(engine) {
+		return engine + ":" + strings.TrimPrefix(id, engine+"-")
+	}
+	if engine, id, ok := strings.Cut(model, "-"); ok && runtime.IsAgentCLI(engine) && id != "" {
+		return engine + ":" + strings.TrimPrefix(id, engine+"-")
+	}
+	return model
+}
+
 func (h *scheduleHandlers) bindScheduleRunAs(c *gin.Context, job *domain.ScheduleJob, prior domain.ScheduleJob, requestedModel string) bool {
 	job.RunAsUserID, job.RunAsName = 0, ""
 	if !job.SkipDispatch {
@@ -293,6 +305,8 @@ func (h *scheduleHandlers) bindScheduleRunAs(c *gin.Context, job *domain.Schedul
 	if !ok {
 		return true
 	}
+	requestedModel = scheduleNormalizeModel(requestedModel)
+	job.AssistantModel = scheduleNormalizeModel(job.AssistantModel)
 	model := scheduledAssistantDefault(h.repo, self, job.ProjectID, requestedModel)
 	if model != requestedModel && !scheduleRunConfigUnchanged(prior, *job) {
 		job.AssistantModel = model
@@ -330,6 +344,7 @@ func (h *scheduleHandlers) bindScheduleRunAs(c *gin.Context, job *domain.Schedul
 	}
 	if shared != nil {
 		model, allowed := assistantSponsoredModelFor(shared, scheduleSharedRequestedModel(requestedModel))
+		model = scheduleNormalizeModel(model)
 		if !allowed {
 			if stopOnly() {
 				return false
@@ -374,7 +389,7 @@ func scheduleSharedRequestedModel(model string) string {
 		}
 		return id
 	}
-	return strings.TrimSpace(model)
+	return strings.TrimSpace(id)
 }
 
 func scheduleMissingKeyError(engine string) string {

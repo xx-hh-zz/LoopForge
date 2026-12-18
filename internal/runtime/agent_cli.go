@@ -102,12 +102,59 @@ type AgentCLIOptions struct {
 	ReadOnly bool
 	// ImageInput enables multimodal serialization for custom providers.
 	ImageInput bool `json:",omitempty"`
+	// SessionID is the LoopForge conversation/session identifier. It is passed
+	// to Memory Proxy as x-session-id so memory injection/recall can work across
+	// turns for header-only agents such as Kimi.
+	SessionID string `json:",omitempty"`
 }
 
 // agentCLIKeyEnv holds the user's key for CLIs whose configuration names
 // the variable instead of the secret.
 const agentCLIKeyEnv = "AGENTFLOW_CLI_API_KEY"
 const kimiThinkingEffortEnv = "KIMI_MODEL_THINKING_EFFORT"
+
+// Kimi Code supports custom default headers via KIMI_CODE_CUSTOM_HEADERS.
+// We use it to pass Memory Proxy identity headers for header-only agents.
+const kimiCodeCustomHeadersEnv = "KIMI_CODE_CUSTOM_HEADERS"
+
+// Environment variables that configure Memory Proxy identity headers for Kimi.
+const (
+	kimiMemoryTeamIDEnv = "AGENTFLOW_KIMI_MEMORY_TEAM_ID"
+	kimiMemoryAgentIDEnv = "AGENTFLOW_KIMI_MEMORY_AGENT_ID"
+	kimiMemoryTaskIDEnv = "AGENTFLOW_KIMI_MEMORY_TASK_ID"
+)
+
+// buildKimiMemoryCustomHeaders constructs the newline-separated header block
+// that Kimi Code's KIMI_CODE_CUSTOM_HEADERS expects. Headers are only emitted
+// when all three identity pieces are configured, so an incomplete config is a
+// no-op rather than a partial/broken request.
+func buildKimiMemoryCustomHeaders(sessionID string) string {
+	team := strings.TrimSpace(os.Getenv(kimiMemoryTeamIDEnv))
+	agent := strings.TrimSpace(os.Getenv(kimiMemoryAgentIDEnv))
+	task := strings.TrimSpace(os.Getenv(kimiMemoryTaskIDEnv))
+	if team == "" || agent == "" || task == "" {
+		return ""
+	}
+	headers := []string{
+		"x-team-id: " + team,
+		"x-agent-id: " + agent,
+		"x-task-id: " + task,
+	}
+	if sessionID != "" {
+		headers = append(headers, "x-session-id: "+sessionID)
+	}
+	return strings.Join(headers, "\n")
+}
+
+// KimiMemoryConfigured reports whether Memory Proxy identity headers are
+// configured for Kimi. When true, the full model ID must be preserved because
+// Memory Proxy registers upstream model names (kimi-k2.6) instead of short
+// CLI aliases (k2.6).
+func KimiMemoryConfigured() bool {
+	return strings.TrimSpace(os.Getenv(kimiMemoryTeamIDEnv)) != "" &&
+		strings.TrimSpace(os.Getenv(kimiMemoryAgentIDEnv)) != "" &&
+		strings.TrimSpace(os.Getenv(kimiMemoryTaskIDEnv)) != ""
+}
 
 // agentCLIHostEnv is cleared for every child: these variables would select
 // the host's own login, key, gateway or configuration directory.
@@ -117,6 +164,7 @@ var agentCLIHostEnv = append([]string{
 	"AGY_LLM_GATEWAY_URL", "AGY_LLM_GATEWAY_API_KEY", "AGY_LLM_GATEWAY_WIRE_PROTOCOL", "AGY_LLM_GATEWAY_MODELS",
 	"DEEPSEEK_API_KEY", "DSH_HOME", "MOONSHOT_API_KEY", "KIMI_API_KEY", "KIMI_BASE_URL", "KIMI_CODE_HOME",
 	"KIMI_MODEL_NAME", "KIMI_MODEL_API_KEY", "KIMI_MODEL_BASE_URL", "KIMI_MODEL_PROVIDER_TYPE", kimiThinkingEffortEnv,
+	kimiCodeCustomHeadersEnv,
 	"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR",
 	"ZCODE_DATA_BASE_DIR", zcodePersonalFileEnv,
 }, zcodeHostEnv...)
@@ -533,6 +581,14 @@ func ApplyAgentCLICredential(kind string, cred ProviderCredential, options Agent
 			return nil, nil, err
 		}
 		env[agentCLIKeyEnv] = key
+		// Only inject Memory Proxy identity headers when Kimi is pointed at a
+		// custom gateway (baseURL set). Native Kimi (baseURL empty) does not
+		// need these headers and would fail if they were sent to Moonshot.
+		if baseURL != "" {
+			if headers := buildKimiMemoryCustomHeaders(options.SessionID); headers != "" {
+				env[kimiCodeCustomHeadersEnv] = headers
+			}
+		}
 		env["KIMI_CODE_HOME"] = homeEnv + "/.kimi-code"
 		env["KIMI_DISABLE_TELEMETRY"] = "1"
 	case AgentCLIPi:

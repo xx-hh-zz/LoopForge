@@ -26,6 +26,17 @@ class GitHubPRChecksTest(unittest.TestCase):
             )
             self.assertEqual(monitor.repair_metadata(result), ("octo/demo", 42, "a" * 40))
 
+    def test_repair_pr_wins_over_original_pr_url(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = Path(directory) / "fix-result.md"
+            result.write_text(
+                "- original_pr_url: https://github.com/octo/demo/pull/39\n"
+                "- **PR 链接**：https://github.com/octo/demo/pull/40\n"
+                f"- **head_sha**：{'b' * 40}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(monitor.repair_metadata(result), ("octo/demo", 40, "b" * 40))
+
     def test_classify_checks(self):
         self.assertEqual(monitor.classify_checks([]), "pending")
         self.assertEqual(monitor.classify_checks([{"bucket": "pass"}, {"bucket": "skipping"}]), "success")

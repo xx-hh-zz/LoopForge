@@ -91,6 +91,10 @@ type AgentCLICommandOptions struct {
 	Binary, Model, Effort string
 	// Resume is the CLI's own session ID to continue; empty starts one.
 	Resume string
+	// ConversationID is the LoopForge chat/session identifier. It is copied
+	// into AgentCLIOptions.SessionID so credential binding can pass it to
+	// gateways (e.g. Memory Proxy x-session-id) without changing CLI args.
+	ConversationID string
 	Prompt string
 	// ImagePaths are already staged in the conversation's attachment directory.
 	ImagePaths []string
@@ -192,7 +196,7 @@ func agentCLICommand(kind string, o AgentCLICommandOptions, input *AgentCLIConve
 	var argv []string
 	acp := input != nil && input.ACPPrompt != nil
 	readOnly := o.Chat && !o.Workspace
-	options := AgentCLIOptions{Model: model, Effort: effort, ReadOnly: readOnly}
+	options := AgentCLIOptions{Model: model, Effort: effort, ReadOnly: readOnly, SessionID: o.ConversationID}
 	if input != nil {
 		options.PromptFile = input.promptFile
 	}

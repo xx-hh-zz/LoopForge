@@ -19,7 +19,7 @@ analyze → notify-fix-request → approve-fix → fix（Agent Loop）→ notify
 
 修复节点必须先读取原始事件的 `branch`、`pr_number`、`commit`。原 PR 的 CI 失败必须基于该 PR 的 `headRefOid` 修复：可以从该 HEAD 创建修复分支，并将修复 PR 的目标设为原 PR 源分支；也可以在有明确权限时直接更新原 PR 分支。**禁止只检查默认分支就宣布原 PR 无需修复。** 若怀疑故障已消失，必须重新核对原 PR 当前 HEAD，而不是只比较 `origin/main`。
 
-`scripts/wait-github-pr-checks.py` 读取 `fix-result.md` 中的真实 PR 链接和完整 `head_sha`，通过 GitHub CLI 轮询该 PR 的 Checks：
+`scripts/wait-github-pr-checks.py` 优先读取 `fix-result.md` 中明确标记的 `PR 链接` 和完整 `head_sha`，通过 GitHub CLI 轮询该修复 PR 的 Checks。报告可以同时包含 `original_pr_url`，门禁不得误把原始失败 PR 当成修复 PR：
 
 | 退出码 | 含义 | LOOP 行为 |
 | --- | --- | --- |

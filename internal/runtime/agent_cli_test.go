@@ -158,11 +158,55 @@ func TestApplyAgentCLICredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	toml, _ := os.ReadFile(filepath.Join(home, ".kimi-code", "config.toml"))
-	if env["KIMI_CODE_HOME"] != "/w/home/.kimi-code" || !strings.Contains(string(toml), `default_model = "m"`) || !strings.Contains(string(toml), `[models."m"]`) || !strings.Contains(string(toml), `model = "m"`) || !strings.Contains(string(toml), `type = "openai_responses"`) || !strings.Contains(string(toml), `capabilities = ["thinking", "tool_use", "image_in"]`) || strings.Contains(string(toml), "secret-key") {
+	if env["KIMI_CODE_HOME"] != "/w/home/.kimi-code" || !strings.Contains(string(toml), `default_model = "agentflow"`) || !strings.Contains(string(toml), `[models.agentflow]`) || !strings.Contains(string(toml), `model = "m"`) || !strings.Contains(string(toml), `type = "openai_responses"`) || !strings.Contains(string(toml), `capabilities = ["thinking", "tool_use"]`) || strings.Contains(string(toml), "secret-key") {
 		t.Fatalf("kimi config: %v\n%s", env, toml)
 	}
 	if env["KIMI_CODE_NO_AUTO_UPDATE"] != "1" {
 		t.Fatal("Kimi auto-updater is enabled")
+	}
+
+	// Kimi pointed at a custom gateway picks up Memory Proxy identity headers
+	// from the deployment environment.
+	t.Setenv(kimiMemoryTeamIDEnv, "team-test")
+	t.Setenv(kimiMemoryAgentIDEnv, "agent-test")
+	t.Setenv(kimiMemoryTaskIDEnv, "task-test")
+	_, env, err = ApplyAgentCLICredential(AgentCLIKimi, ProviderCredential{APIKey: "secret-key", BaseURL: "https://api.example/v1"}, AgentCLIOptions{Model: "m", SessionID: "session-abc"}, HostAgentCLIHome(home), "/w/home", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHeaders := "x-team-id: team-test\nx-agent-id: agent-test\nx-task-id: task-test\nx-session-id: session-abc"
+	if got := env[kimiCodeCustomHeadersEnv]; got != wantHeaders {
+		t.Fatalf("unexpected KIMI_CODE_CUSTOM_HEADERS: %q", got)
+	}
+	// Without a SessionID the x-session-id header is omitted.
+	_, env, err = ApplyAgentCLICredential(AgentCLIKimi, ProviderCredential{APIKey: "secret-key", BaseURL: "https://api.example/v1"}, AgentCLIOptions{Model: "m"}, HostAgentCLIHome(home), "/w/home", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := env[kimiCodeCustomHeadersEnv]; got != "x-team-id: team-test\nx-agent-id: agent-test\nx-task-id: task-test" {
+		t.Fatalf("unexpected KIMI_CODE_CUSTOM_HEADERS without session: %q", got)
+	}
+	// Native Kimi (no base URL) must not receive Memory Proxy headers.
+	t.Setenv(kimiMemoryTeamIDEnv, "team-test")
+	t.Setenv(kimiMemoryAgentIDEnv, "agent-test")
+	t.Setenv(kimiMemoryTaskIDEnv, "task-test")
+	_, env, err = ApplyAgentCLICredential(AgentCLIKimi, ProviderCredential{APIKey: "secret-key"}, AgentCLIOptions{Model: "m"}, HostAgentCLIHome(home), "/w/home", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := env[kimiCodeCustomHeadersEnv]; ok {
+		t.Fatalf("native Kimi should not get %s, got %q", kimiCodeCustomHeadersEnv, env[kimiCodeCustomHeadersEnv])
+	}
+	// Incomplete identity config is a no-op rather than a partial header block.
+	t.Setenv(kimiMemoryTeamIDEnv, "")
+	t.Setenv(kimiMemoryAgentIDEnv, "agent-test")
+	t.Setenv(kimiMemoryTaskIDEnv, "task-test")
+	_, env, err = ApplyAgentCLICredential(AgentCLIKimi, ProviderCredential{APIKey: "secret-key", BaseURL: "https://api.example/v1"}, AgentCLIOptions{Model: "m"}, HostAgentCLIHome(home), "/w/home", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := env[kimiCodeCustomHeadersEnv]; ok {
+		t.Fatalf("incomplete identity should not set %s, got %q", kimiCodeCustomHeadersEnv, env[kimiCodeCustomHeadersEnv])
 	}
 
 	// Chat on Antigravity adds deny rules inline, repeating the provider.

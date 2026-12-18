@@ -284,7 +284,18 @@ export function useChat() {
       setSession(null);
       executionMachines.resetMachine();
       draftExecutorPicked.current = false;
-      setSelection((options) => ({ executor: id ? options.executor : accountDefaultsRef.current?.executor || storedExecutor(), model: null, effort: null }));
+      setSelection((options) => {
+        // Opening an existing conversation keeps its own selection; restoring
+        // it happens in receiveSession. For a brand-new conversation, inherit
+        // the executor/model/effort the user last had in the composer so
+        // clicking "New chat" does not silently fall back to the account default.
+        if (id) return options;
+        return {
+          executor: options.executor || accountDefaultsRef.current?.executor || storedExecutor(),
+          model: options.model || null,
+          effort: options.effort ?? null,
+        };
+      });
       setSandboxProfileId("");
       setDraftKnowledgeRefs([]);
       currentId.current = id;

@@ -21,6 +21,10 @@ from pathlib import Path
 from typing import Any
 
 PR_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)")
+RESULT_PR_URL_RE = re.compile(
+    r"(?im)^\s*-\s*\*\*PR\s*链接\*\*\s*[:：]\s*`?"
+    r"(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+)"
+)
 HEAD_SHA_RE = re.compile(r"(?im)^\s*-\s*\*\*head_sha\*\*\s*[:：]\s*`?([0-9a-fA-F]{40})`?")
 SUCCESS_STATES = {"SUCCESS", "SUCCEEDED", "NEUTRAL", "SKIPPED"}
 PENDING_STATES = {"PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED", ""}
@@ -51,7 +55,11 @@ def repair_is_skipped(path: Path) -> bool:
 
 def repair_metadata(path: Path) -> tuple[str, int, str]:
     text = path.read_text(encoding="utf-8")
-    match = PR_URL_RE.search(text)
+    # The repair report may mention the original failed PR before the actual
+    # repair PR. Prefer the explicitly labeled result field; polling the
+    # original PR against the repair SHA otherwise always returns 75.
+    labeled = RESULT_PR_URL_RE.search(text)
+    match = PR_URL_RE.search(labeled.group(1)) if labeled else PR_URL_RE.search(text)
     if not match:
         raise ValueError("修复产物缺少真实 GitHub PR 链接")
     head = HEAD_SHA_RE.search(text)

@@ -24,6 +24,12 @@
 
 节点类型为 `agent|script|approval`。脚本节点通过 `scriptLanguage`（`shell|python`）和 `script` 配置；Agent 节点只引用角色定义，任务说明写在角色的 `prompt`（一段自由文本）上；运行时引擎用角色名称、产物契约、门禁和重试策略把它包成节点任务书。节点可配置制品契约、失败/重试策略和画布位置。角色的 CLI 与 `GET /api/executors` 的内置目录一致。旧的 `command` 节点在保存时会迁移为 shell 脚本节点。
 
+收尾通知节点可设置 `runPolicy=always`：普通工作全部结束或无法继续后，无论上游成功还是失败都会执行，且原失败状态不变。收尾节点必须有入边，出边只能指向其他收尾节点。
+
+审批节点支持 `approvalTimeoutSeconds`（0 表示永不超时）、`approvalTimeoutAction=approve|cancel` 和 `onRejected=cancel`。超时决策随 Run 持久化，服务重启后仍有效；`onRejected=cancel` 与 `rejectTo` 互斥。
+
+命令门禁可用 `inconclusiveExitCode` 与 `onInconclusive=human|fail` 区分“检查明确失败”和“外部状态未知”。例如 PR Checks 以 1 表示 CI 失败并进入 Agent Loop，以 75 表示网络/超时等无法确定状态并转人工，不触发无效改码。完整示例见 [GitHub CI 审批修复闭环](../github-ci-repair-loop.md)。
+
 ### `GET /api/workflows`
 
 返回全部 `WorkflowDefinition[]`，`200`，不分页。

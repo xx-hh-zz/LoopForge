@@ -152,6 +152,10 @@ func (e *Engine) Pause(runID string) error {
 }
 
 func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExpectation) error {
+	return e.approve(runID, nodeID, humanContext, false, expected...)
+}
+
+func (e *Engine) approve(runID, nodeID, humanContext string, automatic bool, expected ...NodeExpectation) error {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	r, ok := e.repo.RunState(runID)
@@ -171,6 +175,9 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 	}
 	if err := checkNodeExpectation(r, expected); err != nil {
 		return err
+	}
+	if r.CancelRequested {
+		return fmt.Errorf("run cancellation is already in progress")
 	}
 	if err := forbidClosedGongfengIssue(e.repo, r); err != nil {
 		return err
@@ -208,15 +215,24 @@ func (e *Engine) Approve(runID, nodeID, humanContext string, expected ...NodeExp
 	n.Status = "succeeded"
 	n.RouteDecision = routeDecision
 	n.FinishedAt = time.Now().UTC()
-	note := recordHumanContext(&r, nodeID, lang.Text("人工批准继续", "Approved to continue"), humanContext)
+	n.ApprovalDeadline = time.Time{}
+	noteLabel := lang.Text("人工批准继续", "Approved to continue")
 	decision := "# Approval\n\nApproved by a human gate.\n"
+	eventType := "gate.approved"
+	approvedMsg := lang.Text("人工门禁已通过", "Human approval passed")
+	if automatic {
+		noteLabel = "审批超时自动同意"
+		decision = "# Approval\n\nApproved automatically after the configured approval deadline.\n"
+		eventType = "gate.timeout_approved"
+		approvedMsg = "审批超时，已按节点策略自动同意"
+	}
+	note := recordHumanContext(&r, nodeID, noteLabel, humanContext)
 	if note != "" {
 		decision += "\n" + note + "\n"
 	}
 	appendArtifact(&r, nodeID, n.Attempt, "decision", "decision.md", "text/markdown", []byte(decision))
-	approvedMsg := lang.Text("人工门禁已通过", "Human approval passed")
-	e.event(&r, nodeID, "gate.approved", approvedMsg)
-	appendControlTelemetry(&r, nodeID, "gate.approved", approvedMsg)
+	e.event(&r, nodeID, eventType, approvedMsg)
+	appendControlTelemetry(&r, nodeID, eventType, approvedMsg)
 	if routeDecision != nil {
 		e.event(&r, nodeID, "route.decided", fmt.Sprintf(lang.Text("人工批准路由：%v", "Approved route: %v"), routeDecision.Values))
 	}
@@ -398,6 +414,7 @@ func (e *Engine) Reject(runID string, req domain.RejectRequest, expected ...Node
 			nr.ResumeSessionID = ""
 			nr.GateResult = nil
 			nr.RouteDecision, nr.SkipReason = nil, ""
+			nr.ApprovalDeadline = time.Time{}
 			nr.Error = ""
 			nr.Output = ""
 			nr.ChildRunID = ""
@@ -663,6 +680,7 @@ func (e *Engine) retryContext(ctx context.Context, runID, nodeID, reason, humanC
 			}
 			nr.Status = "pending"
 			nr.RouteDecision, nr.SkipReason = nil, ""
+			nr.ApprovalDeadline = time.Time{}
 			nr.Error = ""
 			nr.Output = ""
 			nr.ChildRunID = ""
@@ -898,6 +916,7 @@ func (e *Engine) resumePaused(runID, humanContext string, expected ...NodeExpect
 			restoredFeedback = nr.Feedback
 		}
 		nr.Status = "pending"
+		nr.ApprovalDeadline = time.Time{}
 		nr.Error = ""
 		nr.Activity = ""
 		if nr.ChildRunID != "" && resumeChildrenAfterAdmission(r) {

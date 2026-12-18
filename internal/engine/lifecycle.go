@@ -35,6 +35,7 @@ func resetNodeForResume(r *domain.Run, nr *domain.NodeRun, activity string) {
 		return
 	}
 	nr.Status = "pending"
+	nr.ApprovalDeadline = time.Time{}
 	nr.Error = ""
 	nr.Activity = activity
 	script := false
@@ -68,6 +69,11 @@ func resetInFlightNodesForResume(r *domain.Run, activity string) {
 // whose workflow snapshot was never frozen.
 func settleStatusForCompletedGraph(wf domain.WorkflowDefinition, r domain.Run) (status, msg string, reason graphFinishReason, ok bool) {
 	if wf.CollaborationMode == "group" || len(wf.Nodes) == 0 || r.HasActiveNode() {
+		return "", "", finishOther, false
+	}
+	// Recovery must leave runnable work, especially an always finalizer after a
+	// failed node, for the scheduler instead of settling the Run prematurely.
+	if len(readyNodes(wf, r)) > 0 {
 		return "", "", finishOther, false
 	}
 	if allSucceeded(wf, r) {
@@ -140,6 +146,7 @@ func (e *Engine) forceTerminate(runID, status, msg string) {
 			if nr == nil {
 				continue
 			}
+			nr.ApprovalDeadline = time.Time{}
 			switch nr.Status {
 			case "running", "pending_input", "waiting_approval":
 				if status == "cancelled" {

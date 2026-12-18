@@ -497,7 +497,18 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 			return
 		}
 		// Selection may have changed while this worker waited for the node lock.
-		if ready, _, _ := nodeReadiness(wf, *r, node); !ready {
+		ready := false
+		if node.RunPolicy == "always" {
+			for _, candidate := range readyNodes(wf, *r) {
+				if candidate.ID == node.ID {
+					ready = true
+					break
+				}
+			}
+		} else {
+			ready, _, _ = nodeReadiness(wf, *r, node)
+		}
+		if !ready {
 			return
 		}
 		if nr.Error != "" && runtime.IsCwdMountFailure(errors.New(nr.Error)) {
@@ -532,6 +543,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 		r.Status = "running"
 		nr.Status = "running"
 		nr.RecoveryState = ""
+		nr.ApprovalDeadline = time.Time{}
 		if !continuingInterruptedAttempt(nr) {
 			nr.Attempt++
 			// A fresh attempt must not show the previous attempt's output next
@@ -1429,7 +1441,7 @@ func (e *Engine) executeNode(ctx context.Context, runID string, wf domain.Workfl
 						detail = "no command output"
 					}
 					err = fmt.Errorf("verification %s command %q: %w (%s)", gate.Name, gateCmd, verifyErr, detail)
-					failedAction = candidate.onFailure
+					failedAction = verificationFailureAction(gate, candidate.onFailure, verifyErr)
 					gateRejected = failedAction == "reject"
 				}
 				if err != nil {

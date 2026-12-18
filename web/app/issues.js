@@ -177,7 +177,9 @@ function filteredIssues(){
     issues=issues.filter(i=>issueMatchesQuery(i,projects.find(x=>x.id===i.projectId),state.issueQuery));
   }
   const priority={urgent:0,high:1,medium:2,low:3};
-  return [...issues].sort((a,b)=>issueHealthRank(a)-issueHealthRank(b)||(priority[a.priority]??4)-(priority[b.priority]??4)||(b.number||0)-(a.number||0));
+  // Sort by requirement number descending first; health and priority only
+  // break ties so the list stays stable and scannable by issue key.
+  return [...issues].sort((a,b)=>(b.number||0)-(a.number||0)||issueHealthRank(a)-issueHealthRank(b)||(priority[a.priority]??4)-(priority[b.priority]??4));
 }
 function issueListEmptyState({noProjects,filtered}){
   if(noProjects)return ['暂无已加入的项目','请先在「项目配置」中新建项目，或切换到「全部」申请加入已有项目。'];

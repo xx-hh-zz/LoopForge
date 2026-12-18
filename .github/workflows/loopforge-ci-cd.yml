@@ -16,7 +16,14 @@ permissions:
 
 jobs:
   report:
-    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    # Auto-repair PR checks are polled by the Run that created the PR. Starting
+    # another root repair here would create nested fix/ci-auto-repair branches
+    # and race the in-run three-iteration feedback loop.
+    if: >-
+      ${{
+        github.event.workflow_run.conclusion == 'failure' &&
+        !startsWith(github.event.workflow_run.head_branch || '', 'fix/ci-auto-repair-')
+      }}
     runs-on: self-hosted
 
     steps:

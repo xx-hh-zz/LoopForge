@@ -29,7 +29,7 @@ func ActionsForDelivery(store *repo.Store, item domain.NotificationDelivery) []m
 	actions := []map[string]any{}
 	button := func(text, key string) {
 		style := 1
-		if key == "pass" || key == "decline" || key == "reject" || (key == "retry" && node.Status == "waiting_approval") {
+		if key == "pass" || key == "decline" || key == "reject" || key == "cancel" || (key == "retry" && node.Status == "waiting_approval") {
 			style = 4
 		}
 		actions = append(actions, map[string]any{"text": text, "key": key, "style": style})
@@ -56,8 +56,13 @@ func ActionsForDelivery(store *repo.Store, item domain.NotificationDelivery) []m
 			if run.Status != "running" {
 				button("重试", "retry")
 			}
-			if n, ok := snapshotNode(run, item.NodeID); ok && n.RejectTo != "" {
-				button("退回", "reject")
+			if n, ok := snapshotNode(run, item.NodeID); ok {
+				if n.RejectTo != "" {
+					button("退回", "reject")
+				}
+				if n.OnRejected == "cancel" {
+					button("拒绝并终止", "cancel")
+				}
 			}
 		}
 	case "failed":

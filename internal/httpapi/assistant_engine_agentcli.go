@@ -63,6 +63,7 @@ func prepareAssistantAgentCLIInvocation(kind string, o assistantEngineInvocation
 		Binary: o.Bin, Model: o.Model, Effort: o.Effort, Resume: resume, Prompt: o.Prompt,
 		SystemPrompt: o.SystemPrompt, SystemPromptFile: systemFile, Chat: true, Workspace: o.Workspace, AgentFile: agentFile,
 		RunnerLogin: o.RunnerLogin, ImagePaths: o.ImagePaths, ImageInput: o.ImageInput, CursorACP: cursorACP,
+		ConversationID: o.SessionID,
 	})
 	if err != nil {
 		return assistantCLIInvocation{}, err

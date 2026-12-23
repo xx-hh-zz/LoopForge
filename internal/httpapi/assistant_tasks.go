@@ -536,10 +536,25 @@ func scheduledRunModel(ctx context.Context, requested string, user domain.User) 
 	requested = strings.TrimSpace(requested)
 	// Normalize legacy model forms such as "kimi-k2.6" or "kimi:kimi-k2.6"
 	// to the canonical "kimi:k2.6" form that assistantModelEngine expects.
+	// Kimi through Memory Hub proxy requires the full model ID (e.g.
+	// "kimi:kimi-k2.6"), because the proxy's creditPricing table registers
+	// full upstream model names, not the short CLI aliases.
+	preserveFullModel := runtime.KimiMemoryConfigured()
 	if engine, id, ok := strings.Cut(requested, ":"); ok && runtime.IsAgentCLI(engine) {
-		requested = engine + ":" + strings.TrimPrefix(id, engine+"-")
+		if preserveFullModel && engine == "kimi" {
+			if !strings.HasPrefix(id, engine+"-") {
+				id = engine + "-" + id
+			}
+			requested = engine + ":" + id
+		} else {
+			requested = engine + ":" + strings.TrimPrefix(id, engine+"-")
+		}
 	} else if engine, id, ok := strings.Cut(requested, "-"); ok && runtime.IsAgentCLI(engine) && id != "" {
-		requested = engine + ":" + strings.TrimPrefix(id, engine+"-")
+		if preserveFullModel && engine == "kimi" {
+			requested = engine + ":" + requested
+		} else {
+			requested = engine + ":" + strings.TrimPrefix(id, engine+"-")
+		}
 	}
 	engine, id := assistantModelEngine(requested)
 	if engine == assistantEngineCodeBuddy {
